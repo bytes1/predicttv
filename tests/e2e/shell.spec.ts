@@ -9,7 +9,17 @@ test("compiled browser assets exclude server settings", () => {
   expect(assets.length).toBeGreaterThan(0);
   for (const entry of assets) {
     const bytes = readFileSync(join(entry.parentPath, entry.name));
-    for (const marker of ["SYNTHETIC_SECRET_4321", "MINIMAX_API_KEY", "DATABASE_URL"]) {
+    for (const marker of [
+      "SYNTHETIC_SECRET_4321",
+      "SESSION_SECRET",
+      "ADMIN_SECRET",
+      "MINIMAX_API_KEY",
+      "DATABASE_URL",
+      "DATABASE_URL_DIRECT",
+      "TEST_DATABASE_URL",
+      "NEON_DEV_ENDPOINT",
+      "NEON_TEST_ENDPOINT",
+    ]) {
       expect(bytes.includes(marker), entry.name).toBe(false);
     }
   }
@@ -19,6 +29,7 @@ for (const width of [390, 1440]) {
   test(`panels and text view at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 820 });
     await page.goto("/");
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
     await page.evaluate(() => document.fonts.ready.then(() => true));
     await expect(page.getByText("DEMO FIXTURES — NOT LIVE")).toBeVisible();
     const button = (name: string) => page.getByRole("button", { name, exact: true });

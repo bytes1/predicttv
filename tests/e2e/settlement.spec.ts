@@ -195,3 +195,97 @@ test("two clients observe the same public settlement outcome and distinct privat
     });
   }
 });
+
+test("missing evidence shows dispute state with preserved shares until authorized cancellation", async ({
+  browser,
+}) => {
+  test.setTimeout(90000);
+  const disputePort = 4323;
+  const disputeOrigin = `http://127.0.0.1:${disputePort}`;
+  const adminSecret = randomBytes(32).toString("hex");
+  const nextCli = join(process.cwd(), "node_modules", "next", "dist", "bin", "next");
+  const server = spawn(
+    process.execPath,
+    [nextCli, "start", "-H", "127.0.0.1", "-p", String(disputePort)],
+    {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        APP_MODE: "fixture",
+        APP_ORIGIN: disputeOrigin,
+        ADMIN_SECRET: adminSecret,
+      },
+      stdio: "ignore",
+    },
+  );
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 820 } });
+  const page = await ctx.newPage();
+
+  try {
+    await waitForHealth(disputeOrigin + "/healthz");
+    await page.goto(disputeOrigin);
+    await page.getByRole("button", { name: "Text view" }).click();
+    await page.getByRole("button", { name: "Markets" }).click();
+    await page.getByRole("button", { name: /YES · 56 ticks/ }).click();
+    await page.getByRole("button", { name: "Place paper order" }).click();
+    await expect(page.getByText(/Bought 1 YES at 56 ticks/)).toBeVisible();
+
+    const [market] = await (await fetch(disputeOrigin + "/api/markets")).json();
+
+    // Missing observation evidence -> DISPUTED (no forced settlement).
+    const disputeRes = await fetch(disputeOrigin + "/api/admin/runtime", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + adminSecret,
+        "X-Runtime-Action": "fixture-settle",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ missing: true }),
+    });
+    expect(disputeRes.status).toBe(200);
+    await expect(page.getByText("Disputed · No automatic settlement")).toBeVisible({
+      timeout: 15000,
+    });
+    await expect(
+      page.getByText("Official observation data was missing at the rule timestamp."),
+    ).toBeVisible();
+    // Shares stay intact while disputed.
+    await expect(page.getByText("Shares · YES 1 / NO 0")).toBeVisible();
+
+    // Authorized cancellation under published policy pays 50 ticks/share (999.44 + 0.50 = 999.94).
+    const cancelRes = await fetch(disputeOrigin + "/api/admin/runtime", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + adminSecret,
+        "X-Runtime-Action": "cancel",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        marketId: market.id,
+        policyReason: "DISPUTE_UNRESOLVABLE",
+      }),
+    });
+    expect(cancelRes.status).toBe(200);
+    await expect(
+      page.getByText("Cancelled · 50 ticks per YES and NO share"),
+    ).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("Policy · DISPUTE_UNRESOLVABLE")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Portfolio" }).click();
+    await expect(page.getByText("999.94 paper credits")).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(page.getByText("Shares · YES 0 / NO 0")).toBeVisible();
+    await expect(
+      page.getByText("Private payout · 0.50 credits (50 ticks)"),
+    ).toBeVisible();
+  } finally {
+    await ctx.close();
+    server.kill();
+    await new Promise<void>((resolve) => {
+      if (server.exitCode !== null) return resolve();
+      server.once("exit", () => resolve());
+      setTimeout(resolve, 2000);
+    });
+  }
+});

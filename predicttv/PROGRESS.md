@@ -12,9 +12,45 @@ The current Next.js application is in the workspace root by request. Run package
 | 04 | 3D village | Fixture verified |
 | 05 | MiniMax episode | Fixture verified, live worker pending |
 | 07 | Settlement | Fixture verified, live Neon settlement pending |
-| 08 | Rehearsal and evidence | Pending |
+| 08 | Rehearsal and evidence | Fixture demo verified, live Neon/MiniMax pending |
 
 ## Fresh build log
+
+### Part 08 · December 13, 2026 (UTC)
+
+- Rehearsed the full two-minute demo walkthrough from `predicttv/DEMO-CHECKLIST.md` against the production build (`pnpm build` + `next start` on loopback) and expanded verification in `tests/e2e/shell.spec.ts` (all 9 server secret names scanned in `.next/static` plus `<html lang="en">`) and `tests/e2e/settlement.spec.ts` (added browser E2E rehearsal of missing-evidence `DISPUTED` state with preserved shares followed by `ADMIN_SECRET`-authenticated 50-tick policy cancellation). Updated `README.md`, `predicttv/README.md`, and `predicttv/PROGRESS.md`. No new migrations or environment variable names.
+- **Passing checks (offline & local production fixture; Node `v25.2.1`, `pnpm@10.27.0` via `pnpm.cmd` on Windows PowerShell):**
+  - `pnpm.cmd install --frozen-lockfile` — passed (lockfile up to date, 2.6s).
+  - `pnpm.cmd lint` — passed (0 errors; 1 pre-existing unused-var warning in `src/components/world/models.ts`).
+  - `pnpm.cmd typecheck` — passed (0 errors).
+  - `pnpm.cmd test` — passed (5 files, 26/26 unit tests).
+  - `pnpm.cmd build` — passed (Next.js 16.5.1 Turbopack production build, 17 routes; ran natively on Windows because Turbopack NTFS junctions are denied inside sandbox).
+  - `pnpm.cmd test:e2e` — passed (9/9 Chromium E2E tests, 40.9s; ran natively on Windows for Playwright `webServer` teardown). Covers village/mobile rendering, keyboard navigation & text view, independent forecasts, capped paper trades, two-client SSE replay & settlement equality YES outcome (`1,000.88` vs `999.53` credits), missing-evidence dispute -> preserved shares -> 50-tick policy cancellation (`999.94` credits), 403 unauthenticated admin rejection, and `.next/static` secret scan.
+  - Running production server probe (`next start` on loopback ports 3000 fixture and 3001 unconfigured live) — passed 13/13 checks: fixture `/api/health` 200, `/healthz` 200, `/api/readiness` 200, `/readyz` 503, `/api/world` 200 (9 citizens, no private fields), `/api/markets` 200 (`fixture: true`, `state: "OPEN"`), `/api/me` 401 (`private, no-store`), `POST /api/admin/runtime` 403; unconfigured live `/api/health` 200, `/healthz` 200, `/api/readiness` 503, `/readyz` 503, `/api/world` 503; 0 secret marker hits across all 21 `.next/static` files.
+- **Failed checks:** None (note: `pnpm.cmd db:migrate` exited 1 intentionally by design because no confirmed disposable development branch settings are configured — zero database writes).
+- **Skipped checks:**
+  - `pnpm.cmd test:integration` — 1/1 skipped (`TEST_DATABASE_URL` and `NEON_TEST_ENDPOINT` not configured).
+  - Live MiniMax model calls, live Neon migration/seed/restart recovery, and live NOAA SWPC post-deadline settlement remain skipped/blocked pending disposable Neon branch and MiniMax credentials.
+- **Safe public evidence (all untracked in `test-results/`, verified to exclude private portfolio/balance/payout data):**
+  - `test-results/home-1440.png`, `test-results/home-390.png` (desktop/mobile shell and `DEMO FIXTURES — NOT LIVE` badge)
+  - `test-results/village.png`, `test-results/mobile-village.png` (3D village with 5 labeled buildings, keyboard camera controls)
+  - `test-results/forecast.png` (Markets panel with simulated GOES readings, Athena/Forge rule, Bull 64% / Bear 38% forecasts)
+  - `test-results/activity.png` (synchronized public activity feed across two clients, zero private data)
+  - `test-results/settlement.png` (3D village with Oracle highlight + Markets public settlement card clearly labeled `SIMULATED TEST RESULT — NOT A VERIFIED OBSERVATION`, `Resolved YES · 100 ticks per winning share`, `520 nW/m² vs >= 520 nW/m²`, no private portfolio)
+- **Audit summary (Part 08 criteria):**
+  - *Secret isolation:* `.env*` and `/test-results/` ignored in `.gitignore`; `git ls-files` contains zero env/secret/log files; `.next/static` scan confirms 0 matches across all 9 server env names; unauthenticated `/api/me` returns 401 and `/api/admin/runtime` returns 403; `/api/world` and `/api/markets` exclude `payoutTicks` and account balances.
+  - *Public source attribution:* `README.md` and UI link only allowlisted official NOAA SWPC GOES primary feeds (`xrays-6-hour.json`, `xrays-1-day.json`), NOAA GOES instrument docs, NWS disclaimer, and MiniMax API docs; fixture mode explicitly labels `Simulated GOES readings` and never displays fake live URLs.
+  - *Truthful indicators:* Fixture mode displays `DEMO FIXTURES — NOT LIVE`, `Connected · Demo`, and `SIMULATED TEST RESULT — NOT A VERIFIED OBSERVATION`; live unconfigured readiness fails closed with HTTP 503.
+  - *Accessibility:* `<html lang="en">`, keyboard Tab/Enter/Escape and focus return across all 6 panels, keyboard camera zoom/reset, non-WebGL `Text view` fallback, `prefers-reduced-motion: reduce`, `aria-live="polite"` public event list, `role="status"` connection badge, and zero horizontal overflow at 390px and 1440px.
+  - *Deployment status:* Verified locally on loopback (`http://127.0.0.1:3000` / `http://localhost:3000`) only. No remote deployment or public hosting URL exists; long-lived host deployment requires explicit user approval.
+- **Documented real problem & reproducible fix for the next developer:**
+  - *Problem:* Naive conversion of NOAA SWPC GOES X-ray flux (`W/m²` to `nW/m²`) via `Math.round(flux * 1e9)` suffers IEEE-754 floating-point drift on half-up boundaries (`node -e "console.log(5.025e-7 * 1e9, Math.round(5.025e-7 * 1e9))"` outputs `502.49999999999994 502` instead of `503`), which can invert a `>=` settlement outcome.
+  - *Fix:* `fluxWattsToNanoRoundHalfUp()` in `src/server/settlement/decimal.ts` uses exact `BigInt` decimal parsing (`{ mantissa, exp10 }`), exact `+9` base-10 exponent shifting, and integer half-up rounding (`r * 2n >= denom`), locked in by `tests/unit/settlement.test.ts`.
+  - *Secondary Windows operational note:* PowerShell execution policy can block `pnpm.ps1` (use `pnpm.cmd`), and Node `v25.2.1` is non-LTS (verify on Node 22/24 LTS before production hosting).
+- **Environment variable names needed for live mode (never values):** `APP_MODE`, `APP_ORIGIN`, `SESSION_SECRET`, `ADMIN_SECRET`, `DATABASE_URL`, `DATABASE_URL_DIRECT`, `NEON_DEV_ENDPOINT`, `TEST_DATABASE_URL`, `NEON_TEST_ENDPOINT`, `AGENT_RUNTIME_ENABLED`, `MINIMAX_API_KEY`, `MINIMAX_MODEL`, `MINIMAX_BASE_URL`, `MINIMAX_MAX_CALLS_PER_HOUR`, `MINIMAX_MAX_CALLS_PER_DAY`, `MINIMAX_MAX_TOKENS_PER_CALL`.
+- **Handoff & blockers:** All local fixture stages (01–05, 07, 08) are verified. Remaining blockers for live verification are operator-confirmed disposable Neon dev/test branches, MiniMax API credentials, and approval for any long-lived Node deployment host. No automatic commit performed.
+
+Suggested commit — `docs: document the verified PredictTV demo and public evidence`
 
 ### Part 07 · December 13, 2026
 
