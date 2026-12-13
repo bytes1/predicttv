@@ -11,6 +11,7 @@ class CanvasBoundary extends Component<{children:ReactNode; fallback:()=>void}> 
   render(){return this.state.failed?null:this.props.children;}
 }
 import { PaperMarket } from "./paper-market";
+import { StreamArena } from "./stream-arena";
 import { useVillage } from "@/lib/village";
 import { ActivityFeed } from "./activity";
 import {
@@ -51,13 +52,20 @@ const sections = [
 export default function VillageMenu() {
   const [plain, setPlain] = useState(false);
   const [marketsOpen, setMarketsOpen] = useState(false);
+  const [marketsView, setMarketsView] = useState<"exchange" | "streams">(
+    "exchange",
+  );
   const nav = useRef<HTMLElement>(null);
   const [site, setSite] = useState<number>();
   const fallback = () => setPlain(true);
   const { world, account, status, failed, retry } = useVillage();
   useEffect(() => {
-    if (!new URLSearchParams(window.location.search).get("market")) return;
-    const id = setTimeout(() => setMarketsOpen(true), 0);
+    const params = new URLSearchParams(window.location.search);
+    if (!params.get("market") && !params.get("streams")) return;
+    const id = setTimeout(() => {
+      if (params.get("streams")) setMarketsView("streams");
+      setMarketsOpen(true);
+    }, 0);
     return () => clearTimeout(id);
   }, []);
   const joinMarket = () => {
@@ -237,13 +245,41 @@ export default function VillageMenu() {
                     <p>Opening account…</p>
                   ))}
                 {name === "Markets" && (
-                  <PaperMarket
-                    ready={!!account && status === "Connected"}
-                    cursor={world?.cursor}
-                    connectedViewers={world?.connectedViewers}
-                    broadcastWatchUrl={world?.broadcastWatchUrl}
-                    refresh={retry}
-                  />
+                  <>
+                    <div
+                      className="markets-mode-switch"
+                      role="tablist"
+                      aria-label="Market arena"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={marketsView === "exchange"}
+                        onClick={() => setMarketsView("exchange")}
+                      >
+                        Exchange Market
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={marketsView === "streams"}
+                        onClick={() => setMarketsView("streams")}
+                      >
+                        NewTv.Dev Streams
+                      </button>
+                    </div>
+                    {marketsView === "exchange" ? (
+                      <PaperMarket
+                        ready={!!account && status === "Connected"}
+                        cursor={world?.cursor}
+                        connectedViewers={world?.connectedViewers}
+                        broadcastWatchUrl={world?.broadcastWatchUrl}
+                        refresh={retry}
+                      />
+                    ) : (
+                      <StreamArena />
+                    )}
+                  </>
                 )}
               </SheetContent>
             </Sheet>

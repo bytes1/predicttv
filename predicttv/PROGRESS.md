@@ -19,6 +19,18 @@ The current Next.js application is in the workspace root by request. Run package
 
 ## Fresh build log
 
+### NewTv.Dev Live Stream Arena · December 13, 2026 (UTC)
+
+- Implemented the first playable slice of the **"Interactive entertainment layer for NewTv.Dev"** vision without disturbing existing NOAA markets, NeonDB schema, or E2E flows:
+  - Added [src/shared/streams.ts](file:///e:/frontend/predicttv/src/shared/streams.ts) & [src/server/broadcast/streams.ts](file:///e:/frontend/predicttv/src/server/broadcast/streams.ts): read-only allowlisted JSON-RPC client calling NewTv.Dev's public `live_streams` tool (`https://api.newtv.dev/mcp`, 15s cache, secret-scrubbed fields via `assertSafePublicText()`, `https://newtv.dev/w/<id>` validation, truthful fixture snapshots in fixture mode) + deterministic stream-prediction rule generator & oracle (`NEXT_CHECK_PASS`, `ERROR_RECOVERY`, `STEP_MILESTONE`) with honest historical pass rates derived strictly from real `checks.passed` / `checks.failed`.
+  - Added `GET /api/streams` (`src/app/api/streams/route.ts`) and `POST /api/streams/[id]/check` (`src/app/api/streams/[id]/check/route.ts`).
+  - Added `src/components/stream-arena.tsx` and wired a crisp `Exchange Market` | `NewTv.Dev Streams` tab toggle into `Markets` (`src/components/village-menu.tsx`, `src/components/world/world.css`, supporting `/?streams=1` deep links) with `Predict YES` / `Predict NO`, `Verify outcome`, and direct `Watch ↗` links.
+  - Added `tests/unit/streams.test.ts` (3 unit tests covering scrubbing, deterministic YES/NO/PENDING/DISPUTED evaluation across all 3 templates, and MCP JSON-RPC parsing).
+- **Verified results:**
+  - `pnpm.cmd lint` (0 errors, 0 warnings), `pnpm.cmd typecheck` (0 errors), `pnpm.cmd test` (9 files, **43/43** unit tests), `pnpm.cmd build` (20 routes).
+  - Live `https://api.newtv.dev/mcp` + Chromium verification (`verify-live-streams.ts`, 2/2 passed): fetched 3 real live NewTv.Dev streams (including `predicttv`: 143 passed / 2 failed, 543 steps), rendered `LIVE NEWTV.DEV STREAMS` via `/?streams=1`, locked `Predict YES`, and verified live deterministic Oracle outcome.
+  - Submitted `"PredictTV — The interactive entertainment layer for NewTv.Dev"` for team `PredictTV` at Agent Online Hackathon via NewTv.Dev hook.
+
 ### Part 11 · Advanced prediction market trading · December 13, 2026 (UTC)
 
 - **Changed files & additive migration (`007_orderbook.sql`):**
