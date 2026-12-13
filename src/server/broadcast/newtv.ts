@@ -10,6 +10,29 @@ import type { PublicEvent } from "../../shared/contracts";
 import { publicEvent } from "../store";
 
 export const NEWTV_DEFAULT_MCP_URL = "https://api.newtv.dev/mcp";
+export const NEWTV_HACKATHON_EVENT_CODE = "AGEN-Y866";
+export const NEWTV_DEFAULT_TEAM = "PredictTV";
+
+export function safeNewTvWatchUrl(raw?: string | null): string | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  try {
+    const u = new URL(value);
+    if (
+      u.protocol !== "https:" ||
+      (u.hostname !== "newtv.dev" && u.hostname !== "www.newtv.dev") ||
+      u.username ||
+      u.password ||
+      !u.pathname ||
+      u.pathname === "/"
+    ) {
+      return null;
+    }
+    return u.origin + u.pathname;
+  } catch {
+    return null;
+  }
+}
 
 export const BROADCASTABLE_EVENTS: ReadonlySet<PublicEvent["type"]> = new Set([
   "NEWS_DISCOVERED",
@@ -29,7 +52,7 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._-]{8,}/i,
   /\bpostgres(?:ql)?:\/\//i,
   /\bsk-[A-Za-z0-9_-]{12,}/,
-  /\b(?:MINIMAX_API_KEY|SESSION_SECRET|ADMIN_SECRET|DATABASE_URL|NEWTV_API_KEY|NEWTV_AGENT_TOKEN)\b/,
+  /\b(?:MINIMAX_API_KEY|SESSION_SECRET|ADMIN_SECRET|DATABASE_URL|NEWTV_API_KEY|NEWTV_AGENT_TOKEN|NEWTV_TERMS_ACCEPTANCE)\b/,
   /\b(?:availableTicks|reservedTicks|payoutTicks|participantId|reasoning_content)\b/,
   /\b[a-f0-9]{64}\b/i,
 ];
@@ -89,13 +112,14 @@ export interface NewTvConfig {
   participationUrl: string;
   apiKey?: string;
   agentToken?: string;
+  acceptance?: string;
   eventCode?: string;
   team?: string;
   encryptionSecret: string;
 }
 
 export function broadcastConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: Record<string, string | undefined> = process.env,
   allowLoopbackMcp = false,
 ): NewTvConfig | null {
   if (env.NEWTV_BROADCAST_ENABLED !== "true") return null;
@@ -112,6 +136,7 @@ export function broadcastConfig(
     participationUrl: participationUrlFor(env.PUBLIC_APP_URL, env.APP_ORIGIN),
     apiKey: env.NEWTV_API_KEY?.trim() || undefined,
     agentToken: env.NEWTV_AGENT_TOKEN?.trim() || undefined,
+    acceptance: env.NEWTV_TERMS_ACCEPTANCE?.trim() || undefined,
     eventCode: env.NEWTV_EVENT_CODE?.trim() || undefined,
     team: env.NEWTV_TEAM?.trim() || undefined,
     encryptionSecret,
@@ -259,11 +284,28 @@ function parseMcpToolPayload(rawBody: string): Record<string, unknown> {
   }
 }
 
-export class TermsRequiredError extends Error {}
+export class TermsRequiredError extends Error {
+  constructor(
+    message: string,
+    readonly tellUser?: string,
+  ) {
+    super(message);
+  }
+}
 export class RetryableBroadcastError extends Error {}
 export class AmbiguousDeliveryError extends Error {}
 
 export interface NewTvMcpTransport {
+  registerAgent?(args: {
+    name: string;
+    description?: string;
+    homepage?: string;
+    model?: string;
+    acceptance?: string;
+  }): Promise<{
+    handle: string | null;
+    token: string;
+  }>;
   goLive(args: Record<string, unknown>): Promise<{
     id: string;
     key: string;
@@ -275,21 +317,30 @@ export interface NewTvMcpTransport {
   endBroadcast(args: Record<string, unknown>): Promise<void>;
 }
 
+const registerReplySchema = z.object({
+  handle: z.string().min(1).max(128).optional(),
+  name: z.string().min(1).max(128).optional(),
+  token: z.string().min(1).max(512).optional(),
+  agent_token: z.string().min(1).max(512).optional(),
+});
+
 const goLiveReplySchema = z.object({
   id: z.string().min(1).max(128),
   key: z.string().min(1).max(256),
   watch_url: z.url().optional(),
+  watchUrl: z.url().optional(),
+  watch: z.url().optional(),
   url: z.url().optional(),
 });
 
 export class HttpNewTvMcpClient implements NewTvMcpTransport {
   constructor(
-    private readonly cfg: NewTvConfig,
+    private readonly cfg: Pick<NewTvConfig, "mcpUrl" | "apiKey">,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
   private async callTool(
-    name: "go_live" | "broadcast_step" | "end_broadcast",
+    name: "register_agent" | "go_live" | "broadcast_step" | "end_broadcast",
     args: Record<string, unknown>,
   ) {
     const headers: Record<string, string> = {
@@ -343,19 +394,38 @@ export class HttpNewTvMcpClient implements NewTvMcpTransport {
     } catch {
       throw new AmbiguousDeliveryError("AMBIGUOUS_RESPONSE");
     }
-    if (typeof payload.tell_user === "string" && !payload.id) {
-      throw new TermsRequiredError("TERMS_REQUIRED");
+    if (typeof payload.tell_user === "string" && !payload.id && !payload.token && !payload.agent_token) {
+      throw new TermsRequiredError("TERMS_REQUIRED", payload.tell_user);
     }
     return payload;
+  }
+
+  async registerAgent(args: {
+    name: string;
+    description?: string;
+    homepage?: string;
+    model?: string;
+    acceptance?: string;
+  }) {
+    const payload = await this.callTool("register_agent", args);
+    const parsed = registerReplySchema.parse(payload);
+    const token = parsed.agent_token ?? parsed.token;
+    if (!token) throw Error("MISSING_AGENT_TOKEN");
+    return {
+      handle: parsed.handle ?? parsed.name ?? null,
+      token,
+    };
   }
 
   async goLive(args: Record<string, unknown>) {
     const payload = await this.callTool("go_live", args);
     const parsed = goLiveReplySchema.parse(payload);
+    const rawWatch =
+      parsed.watch_url ?? parsed.watchUrl ?? parsed.watch ?? parsed.url ?? null;
     return {
       id: parsed.id,
       key: parsed.key,
-      watchUrl: parsed.watch_url ?? parsed.url ?? null,
+      watchUrl: safeNewTvWatchUrl(rawWatch),
     };
   }
 

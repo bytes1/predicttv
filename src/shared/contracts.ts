@@ -85,6 +85,8 @@ export const agentStatusSchema = z.strictObject({
 export const worldSchema = z.strictObject({
   mode: z.enum(["fixture", "live"]),
   runtimeState: runtimeStateSchema,
+  connectedViewers: z.int().nonnegative(),
+  broadcastWatchUrl: z.url().nullable(),
   cursor: ticks,
   events: z.array(eventSchema).max(20),
   citizens: z.array(z.enum(citizens)).max(9),

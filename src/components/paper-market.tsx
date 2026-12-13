@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
+import { ExternalLink, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { get } from "@/lib/village";
 import { csrfSchema } from "@/shared/contracts";
@@ -188,11 +189,15 @@ export function PaperMarket({
   ready,
   refresh,
   portfolio = false,
+  connectedViewers,
+  broadcastWatchUrl,
 }: {
   cursor?: string;
   ready: boolean;
   refresh: () => void;
   portfolio?: boolean;
+  connectedViewers?: number;
+  broadcastWatchUrl?: string | null;
 }) {
   const [market, setMarket] = useState<Market>();
   const [position, setPosition] = useState<Position>();
@@ -201,6 +206,7 @@ export function PaperMarket({
     [cap, setCap] = useState("");
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
+  const [shareNote, setShareNote] = useState("");
   const [revision, setRevision] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const attempt = useRef<{ body: string; key: string } | null>(null);
@@ -248,6 +254,7 @@ export function PaperMarket({
   if (market === undefined) return <p>Loading market…</p>;
   if (!market) return <p>Market unavailable.</p>;
   const redemption = position?.redemption ?? null;
+  const executedOrders = position?.orders ?? [];
   const holdings = position ? (
     <div className="holdings">
       <div>
@@ -266,9 +273,48 @@ export function PaperMarket({
           </small>
         </div>
       )}
+      {portfolio && (
+        <div className="order-history">
+          <strong>Executed orders ({executedOrders.length})</strong>
+          {executedOrders.length ? (
+            <ul>
+              {executedOrders.map((o) => (
+                <li key={o.id}>
+                  <span>
+                    BUY {o.quantity} {o.outcome} @ {o.priceTick}t
+                  </span>
+                  <span>
+                    {formatCredits(o.costTicks)} cr · {o.createdAt.slice(11, 19)}{" "}
+                    UTC
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <small>No executed paper orders in this market yet.</small>
+          )}
+        </div>
+      )}
     </div>
   ) : null;
   if (portfolio) return holdings;
+  async function shareMarket() {
+    if (!market) return;
+    const url = new URL(
+      "/?market=" + encodeURIComponent(market.id),
+      window.location.origin,
+    ).toString();
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setShareNote("Market link copied.");
+        return;
+      }
+    } catch {
+      /* fallback below */
+    }
+    setShareNote("Share link: " + url);
+  }
   const valid =
     ready &&
     market.open &&
@@ -348,6 +394,39 @@ export function PaperMarket({
         {market.fixture ? "DEMO FIXTURES — NOT LIVE" : "Paper market"}
       </strong>
       <h3>{market.question}</h3>
+      <div className="market-actions">
+        <span className="onboard-note">
+          1,000 free fictional credits · No wallet needed
+        </span>
+        <Button
+          type="button"
+          className="share-btn"
+          onClick={() => void shareMarket()}
+        >
+          <Share2 size={14} aria-hidden />
+          Share Market
+        </Button>
+      </div>
+      {shareNote && <small className="share-note">{shareNote}</small>}
+      <div className="market-stats" aria-label="Live market activity">
+        {connectedViewers !== undefined && (
+          <span>{connectedViewers} watching</span>
+        )}
+        <span>{market.stats.participants} traders</span>
+        <span>{market.stats.trades} trades</span>
+        <span>{formatCredits(market.stats.volumeTicks)} cr volume</span>
+      </div>
+      {broadcastWatchUrl && (
+        <a
+          className="stream-banner"
+          href={broadcastWatchUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <ExternalLink size={14} aria-hidden />
+          Watch AI agents live on NewTv.Dev
+        </a>
+      )}
       <SettlementSummary market={market} resolution={market.resolution} />
       {market.episode && <Forecasts episode={market.episode} id={market.id} />}
       <small>

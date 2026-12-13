@@ -1,4 +1,4 @@
-import { Radio, UserRoundPlus } from "lucide-react";
+import { ExternalLink, Radio, UserRoundPlus } from "lucide-react";
 import type { World } from "@/shared/contracts";
 
 export function ActivityFeed({
@@ -13,7 +13,21 @@ export function ActivityFeed({
       <div className="connection">
         <Radio size={18} />
         {status} · {world?.mode === "fixture" ? "Demo" : "Village"}
+        {world && status === "Connected"
+          ? ` · ${world.connectedViewers} watching`
+          : ""}
       </div>
+      {world?.broadcastWatchUrl && (
+        <a
+          className="stream-banner"
+          href={world.broadcastWatchUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <ExternalLink size={14} aria-hidden />
+          Watch live on NewTv.Dev
+        </a>
+      )}
       {!world?.events.length && (
         <p>{world ? "No village events yet." : "Waiting for the village…"}</p>
       )}

@@ -3,7 +3,9 @@ import type { Pool, PoolClient } from "pg";
 import {
   launchSchema,
   buySchema,
+  executedOrderSchema,
   marketStateSchema,
+  marketStatsSchema,
   receiptSchema,
   redemptionSchema,
   resolutionSchema,
@@ -186,14 +188,33 @@ export class PgExchange implements Exchange {
           evidence: resRow.evidence_json,
         })
       : null;
-    return quote(spec, left, Date.now(), state, resolution);
+    const statsRow = (
+      await this.pool.query(
+        `SELECT
+          count(DISTINCT o.participant_id)::int AS participants,
+          count(t.buy_order_id)::int AS trades,
+          coalesce(sum(t.qty), 0)::int AS "volumeShares",
+          coalesce(sum(t.qty::bigint * t.price_tick::bigint), 0)::text AS "volumeTicks"
+         FROM trades t
+         JOIN orders o ON o.id=t.buy_order_id
+         WHERE o.market_id=$1`,
+        [m.id],
+      )
+    ).rows[0];
+    const stats = marketStatsSchema.parse({
+      participants: statsRow?.participants ?? 0,
+      trades: statsRow?.trades ?? 0,
+      volumeShares: statsRow?.volumeShares ?? 0,
+      volumeTicks: statsRow?.volumeTicks ?? "0",
+    });
+    return quote(spec, left, Date.now(), state, resolution, stats);
   }
   async position(actor: string, id: string): Promise<Position> {
     const { rows } = await this.pool.query(
       "SELECT outcome,available_qty FROM positions WHERE market_id=$1 AND participant_id=$2",
       [id, actor],
     );
-    const result: Position = { YES: 0, NO: 0, redemption: null };
+    const result: Position = { YES: 0, NO: 0, redemption: null, orders: [] };
     for (const r of rows) result[r.outcome as "YES" | "NO"] = r.available_qty;
     const redRow = (
       await this.pool.query(
@@ -216,6 +237,32 @@ export class PgExchange implements Exchange {
             : String(redRow.settledAt),
       });
     }
+    const orderRows = (
+      await this.pool.query(
+        `SELECT o.id, o.outcome, t.qty AS quantity, t.price_tick AS "priceTick",
+                (t.qty::bigint * t.price_tick::bigint)::text AS "costTicks",
+                t.created_at AS "createdAt"
+         FROM trades t
+         JOIN orders o ON o.id=t.buy_order_id
+         WHERE o.market_id=$1 AND o.participant_id=$2
+         ORDER BY t.created_at DESC
+         LIMIT 25`,
+        [id, actor],
+      )
+    ).rows;
+    result.orders = orderRows.map((o) =>
+      executedOrderSchema.parse({
+        id: o.id,
+        outcome: o.outcome,
+        quantity: o.quantity,
+        priceTick: o.priceTick,
+        costTicks: o.costTicks,
+        createdAt:
+          o.createdAt instanceof Date
+            ? o.createdAt.toISOString()
+            : String(o.createdAt),
+      }),
+    );
     return result;
   }
   buy(

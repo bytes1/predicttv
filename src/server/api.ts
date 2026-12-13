@@ -18,7 +18,7 @@ export async function handle(
     if (action === "session") return await sessions.signup(req);
     if (action === "me") return await sessions.me(req);
     if (action === "world")
-      return Response.json(await snapshot(store), {
+      return Response.json(await snapshot(store, hub.size), {
         headers: { "Cache-Control": "no-store" },
       });
     const cursor = cursorFor(req);

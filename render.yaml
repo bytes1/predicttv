@@ -1,0 +1,64 @@
+# Single always-on Node.js deployment blueprint (Render / compatible PaaS).
+# Keep numInstances at 1 so the single autonomous worker, Neon leases, and unbuffered SSE hub stay consistent.
+# Never commit real secret values; configure sync: false variables privately in your host dashboard.
+services:
+  - type: web
+    name: predicttv
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_MODE
+        value: live
+      - key: APP_ORIGIN
+        sync: false
+      - key: PUBLIC_APP_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_DIRECT
+        sync: false
+      - key: NEON_DEV_ENDPOINT
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      - key: ADMIN_SECRET
+        sync: false
+      - key: AGENT_RUNTIME_ENABLED
+        value: "true"
+      - key: SETTLEMENT_WORKER_ENABLED
+        value: "true"
+      - key: AGENT_TICK_SECONDS
+        value: "15"
+      - key: MINIMAX_API_KEY
+        sync: false
+      - key: MINIMAX_BASE_URL
+        value: https://api.minimax.io/v1
+      - key: MINIMAX_MODEL
+        sync: false
+      - key: MINIMAX_MAX_CALLS_PER_HOUR
+        value: "12"
+      - key: MINIMAX_MAX_CALLS_PER_DAY
+        value: "24"
+      - key: MINIMAX_MAX_TOKENS_PER_CALL
+        value: "2048"
+      - key: NEWTV_BROADCAST_ENABLED
+        value: "false"
+      - key: NEWTV_MCP_URL
+        value: https://api.newtv.dev/mcp
+      - key: NEWTV_AGENT_TOKEN
+        sync: false
+      - key: NEWTV_API_KEY
+        sync: false
+      - key: NEWTV_TERMS_ACCEPTANCE
+        sync: false
+      - key: NEWTV_WATCH_URL
+        sync: false
+      - key: NEWTV_EVENT_CODE
+        value: AGEN-Y866
+      - key: NEWTV_TEAM
+        value: PredictTV

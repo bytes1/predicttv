@@ -6,9 +6,11 @@ import {
   resolutionSchema,
   type Buy,
   type CancelPolicy,
+  type ExecutedOrder,
   type Launch,
   type Market,
   type MarketState,
+  type MarketStats,
   type Position,
   type Receipt,
   type Redemption,
@@ -36,12 +38,19 @@ export function fund(input: Launch, balance: bigint, now: number) {
     throw new Rejected("UNFUNDED_OR_CLOSED");
   return { spec, collateral, remaining: { YES: spec.pairs, NO: spec.pairs } };
 }
+export const ZERO_STATS: MarketStats = {
+  participants: 0,
+  trades: 0,
+  volumeShares: 0,
+  volumeTicks: "0",
+};
 export function quote(
   m: Launch,
   left: Pick<Position, "YES" | "NO">,
   now: number,
   state: MarketState = "OPEN",
   resolution: Resolution | null = null,
+  stats: MarketStats = ZERO_STATS,
 ): Market {
   const open = state === "OPEN" && now < Date.parse(m.closeAt);
   return {
@@ -59,6 +68,7 @@ export function quote(
     open,
     YES: open && left.YES ? { price: m.yes, quantity: left.YES } : null,
     NO: open && left.NO ? { price: m.no, quantity: left.NO } : null,
+    stats,
     resolution,
   };
 }
@@ -245,6 +255,7 @@ export interface DemoSnapshot {
     vaultDelta: string;
   }[];
   trades: Receipt[];
+  executedOrders?: [string, ExecutedOrder[]][];
   operations: [string, { hash: string; result: Receipt }][];
 }
 
@@ -258,6 +269,7 @@ export class DemoExchange implements Exchange {
   readonly positions = new Map<string, { YES: number; NO: number }>();
   readonly costBasis = new Map<string, bigint>();
   readonly redemptions = new Map<string, Redemption>();
+  readonly executedOrders = new Map<string, ExecutedOrder[]>();
   readonly journal: {
     actor: string;
     delta: bigint;
@@ -348,12 +360,25 @@ export class DemoExchange implements Exchange {
   }
   async market(id?: string) {
     if (id && id !== this.funded.spec.id) return null;
+    let volumeShares = 0;
+    let volumeTicks = BigInt(0);
+    for (const t of this.trades) {
+      volumeShares += t.filled;
+      volumeTicks += BigInt(t.costTicks);
+    }
+    const stats: MarketStats = {
+      participants: this.executedOrders.size,
+      trades: this.trades.length,
+      volumeShares,
+      volumeTicks: String(volumeTicks),
+    };
     return quote(
       this.funded.spec,
       this.funded.remaining,
       Date.now(),
       this.state,
       this.resolution,
+      stats,
     );
   }
   async position(actor: string, id: string) {
@@ -361,6 +386,7 @@ export class DemoExchange implements Exchange {
     return {
       ...(this.positions.get(actor) ?? { YES: 0, NO: 0 }),
       redemption: this.redemptions.get(actor) ?? null,
+      orders: (this.executedOrders.get(actor) ?? []).slice(0, 25),
     };
   }
   async buy(actor: string, key: string, input: Buy, now = Date.now()) {
@@ -410,6 +436,16 @@ export class DemoExchange implements Exchange {
         },
       );
       this.trades.push(r);
+      const list = this.executedOrders.get(actor) ?? [];
+      list.unshift({
+        id: r.orderId,
+        outcome: r.outcome,
+        quantity: r.filled,
+        priceTick: r.price!,
+        costTicks: r.costTicks,
+        createdAt: new Date(now).toISOString(),
+      });
+      this.executedOrders.set(actor, list);
       this.emit(b.marketId, "TRADE_EXECUTED");
     }
     this.operations.set(op, { hash, result: r });
@@ -617,6 +653,9 @@ export class DemoExchange implements Exchange {
         vaultDelta: String(j.vaultDelta ?? BigInt(0)),
       })),
       trades: [...this.trades],
+      executedOrders: Array.from(this.executedOrders.entries()).map(
+        ([k, v]) => [k, v.map((o) => ({ ...o }))],
+      ),
       operations: Array.from(this.operations.entries()),
     };
   }
@@ -657,6 +696,11 @@ export class DemoExchange implements Exchange {
       });
     }
     ex.trades.push(...snap.trades);
+    for (const [k, v] of snap.executedOrders ?? [])
+      ex.executedOrders.set(
+        k,
+        v.map((o) => ({ ...o })),
+      );
     for (const [k, v] of snap.operations) ex.operations.set(k, v);
     return ex;
   }

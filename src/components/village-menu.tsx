@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, useRef, useState, type ReactNode } from "react";
+import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import "./world/world.css";
 const Village=dynamic(()=>import("./world/village"),{ssr:false});
@@ -17,8 +17,10 @@ import {
   Activity,
   ChartCandlestick,
   ChevronRight,
+  ExternalLink,
   ImageIcon,
   Settings,
+  Sparkles,
   Type,
   Trophy,
   Users,
@@ -48,10 +50,20 @@ const sections = [
 
 export default function VillageMenu() {
   const [plain, setPlain] = useState(false);
-  const nav=useRef<HTMLElement>(null);
-  const [site,setSite]=useState<number>();
-  const fallback=()=>setPlain(true);
+  const [marketsOpen, setMarketsOpen] = useState(false);
+  const nav = useRef<HTMLElement>(null);
+  const [site, setSite] = useState<number>();
+  const fallback = () => setPlain(true);
   const { world, account, status, failed, retry } = useVillage();
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.search).get("market")) return;
+    const id = setTimeout(() => setMarketsOpen(true), 0);
+    return () => clearTimeout(id);
+  }, []);
+  const joinMarket = () => {
+    if (!account && failed) retry();
+    setMarketsOpen(true);
+  };
   const runtimeBadge =
     !world || world.runtimeState === "fixture"
       ? "DEMO FIXTURES — NOT LIVE"
@@ -80,6 +92,21 @@ export default function VillageMenu() {
           <i aria-hidden />
           {runtimeBadge}
         </Badge>
+        {world?.broadcastWatchUrl && (
+          <a
+            className="watch-link"
+            href={world.broadcastWatchUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <ExternalLink size={14} aria-hidden />
+            NewTv.Dev Live
+          </a>
+        )}
+        <Button className="cta-join" type="button" onClick={joinMarket}>
+          <Sparkles size={15} aria-hidden />
+          Join the Market
+        </Button>
         <Sheet>
           <SheetTrigger
             render={<Button className="gear" aria-label="Settings" />}
@@ -127,7 +154,14 @@ export default function VillageMenu() {
         <p className="tagline">Watch the future unfold.</p>
         <nav ref={nav} className="menu" aria-label="Village">
           {sections.map(([name, Icon, description]) => (
-            <Sheet key={name} onOpenChange={open=>{if(!open)setSite(undefined);}}>
+            <Sheet
+              key={name}
+              open={name === "Markets" ? marketsOpen : undefined}
+              onOpenChange={(open) => {
+                if (name === "Markets") setMarketsOpen(open);
+                if (!open) setSite(undefined);
+              }}
+            >
               <SheetTrigger
                 render={
                   <Button className={name === "Markets" ? "primary" : ""} />
@@ -192,7 +226,13 @@ export default function VillageMenu() {
                     <p>Opening account…</p>
                   ))}
                 {name === "Markets" && (
-                  <PaperMarket ready={!!account && status==="Connected"} cursor={world?.cursor} refresh={retry} />
+                  <PaperMarket
+                    ready={!!account && status === "Connected"}
+                    cursor={world?.cursor}
+                    connectedViewers={world?.connectedViewers}
+                    broadcastWatchUrl={world?.broadcastWatchUrl}
+                    refresh={retry}
+                  />
                 )}
               </SheetContent>
             </Sheet>
@@ -203,8 +243,11 @@ export default function VillageMenu() {
         <span>
           {plain ? "Village illustration hidden." : "Paper credits only"}
         </span>
-        <span className="sync" data-ok={status==="Connected"} role="status">
+        <span className="sync" data-ok={status === "Connected"} role="status">
           {status}
+          {world && status === "Connected"
+            ? ` · ${world.connectedViewers} watching`
+            : ""}
         </span>
         <button onClick={() => setPlain(!plain)}>
           {plain ? <ImageIcon size={17} /> : <Type size={17} />}

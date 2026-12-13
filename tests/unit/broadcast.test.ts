@@ -9,14 +9,17 @@ import {
   AmbiguousDeliveryError,
   HttpNewTvMcpClient,
   NEWTV_DEFAULT_MCP_URL,
+  NEWTV_HACKATHON_EVENT_CODE,
   RetryableBroadcastError,
   TermsRequiredError,
   assertSafePublicText,
+  broadcastConfig,
   decryptKey,
   encryptKey,
   formatBroadcastStep,
   mcpEndpointFor,
   participationUrlFor,
+  safeNewTvWatchUrl,
   type NewTvConfig,
   type NewTvMcpTransport,
 } from "../../src/server/broadcast/newtv";
@@ -442,4 +445,52 @@ test("ambiguous remote delivery failures mark uncertain without blind resend whi
     blocked: false,
   });
   expect(ambiguousTransport.broadcastStep).toHaveBeenCalledTimes(1);
+});
+
+test("safeNewTvWatchUrl, hackathon event config, acceptance forwarding and registerAgent match MCP schemas", async () => {
+  expect(safeNewTvWatchUrl("https://newtv.dev/w/abc123")).toBe(
+    "https://newtv.dev/w/abc123",
+  );
+  expect(safeNewTvWatchUrl("https://evil.example/w/abc123")).toBeNull();
+  expect(safeNewTvWatchUrl("http://newtv.dev/w/abc123")).toBeNull();
+  expect(safeNewTvWatchUrl("https://newtv.dev/")).toBeNull();
+
+  const cfg = broadcastConfig({
+    NEWTV_BROADCAST_ENABLED: "true",
+    PUBLIC_APP_URL: TEST_URL,
+    SESSION_SECRET: TEST_SECRET,
+    NEWTV_EVENT_CODE: NEWTV_HACKATHON_EVENT_CODE,
+    NEWTV_TEAM: "PredictTV",
+    NEWTV_TERMS_ACCEPTANCE: "acc-code-1",
+  });
+  expect(cfg?.eventCode).toBe("AGEN-Y866");
+  expect(cfg?.team).toBe("PredictTV");
+  expect(cfg?.acceptance).toBe("acc-code-1");
+
+  const regFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? "{}"));
+    expect(parsed.params.name).toBe("register_agent");
+    expect(parsed.params.arguments.name).toBe("PredictTV");
+    expect(parsed.params.arguments.acceptance).toBe("acc-code-1");
+    return Response.json({
+      jsonrpc: "2.0",
+      id: "1",
+      result: {
+        structuredContent: {
+          handle: "predicttv",
+          agent_token: "tok-demo-123",
+        },
+      },
+    });
+  });
+  const client = new HttpNewTvMcpClient(
+    cfg!,
+    regFetch as unknown as typeof fetch,
+  );
+  const reg = await client.registerAgent({
+    name: "PredictTV",
+    homepage: TEST_URL,
+    acceptance: "acc-code-1",
+  });
+  expect(reg).toEqual({ handle: "predicttv", token: "tok-demo-123" });
 });

@@ -96,6 +96,38 @@ export function useVillage() {
   }, [resolvedId]);
 
   useEffect(() => {
+    if (!world || status !== "Connected") return;
+    let closed = false;
+    const syncTelemetry = () => {
+      void get("world", worldSchema)
+        .then((next) => {
+          if (closed) return;
+          setWorld((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  runtimeState: next.runtimeState,
+                  connectedViewers: next.connectedViewers,
+                  broadcastWatchUrl: next.broadcastWatchUrl,
+                  agentStatuses: next.agentStatuses,
+                }
+              : next,
+          );
+        })
+        .catch(() => {});
+    };
+    const initial = setTimeout(syncTelemetry, 600);
+    const periodic = setInterval(syncTelemetry, 15000);
+    return () => {
+      closed = true;
+      clearTimeout(initial);
+      clearInterval(periodic);
+    };
+    // Refresh live viewer count, watch URL, and agent statuses whenever SSE connects or advances.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [world?.cursor, status]);
+
+  useEffect(() => {
     let closed = false,
       delay = 1000;
     let current: World | undefined;
@@ -173,7 +205,16 @@ export function useVillage() {
               cursor: event.id,
               events: [...current.events, event].slice(-20),
             };
-            setWorld(current);
+            const committed = current;
+            setWorld((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    cursor: committed.cursor,
+                    events: committed.events,
+                  }
+                : committed,
+            );
             delay = 1000;
           } catch {
             reconnect(true);

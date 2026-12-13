@@ -7,6 +7,7 @@ import {
 } from "./exchange";
 import { steps, decisionEvent } from "./agents/events";
 import { roles } from "./agents/episode";
+import { safeNewTvWatchUrl } from "./broadcast/newtv";
 import {
   agentPublicStatusSchema,
   citizens,
@@ -30,6 +31,7 @@ export interface Store {
   telemetry?(): Promise<{
     runtimeState: RuntimeState;
     agentStatuses: AgentStatus[];
+    broadcastWatchUrl: string | null;
   }>;
   ready(): Promise<boolean>;
 }
@@ -138,7 +140,7 @@ export function defaultAgentStatuses(
   });
 }
 
-export async function snapshot(store: Store) {
+export async function snapshot(store: Store, connectedViewers = 0) {
   const { cursor, events } = await store.recent(20);
   const safeEvents = events.map(publicEvent);
   const meta = store.telemetry
@@ -148,10 +150,13 @@ export async function snapshot(store: Store) {
           ? "fixture"
           : "offline") as RuntimeState,
         agentStatuses: defaultAgentStatuses(safeEvents),
+        broadcastWatchUrl: safeNewTvWatchUrl(process.env.NEWTV_WATCH_URL),
       };
   return worldSchema.parse({
     mode: store.mode,
     runtimeState: meta.runtimeState,
+    connectedViewers: Math.max(0, Math.trunc(connectedViewers)),
+    broadcastWatchUrl: meta.broadcastWatchUrl,
     citizens,
     agentStatuses: meta.agentStatuses,
     cursor,

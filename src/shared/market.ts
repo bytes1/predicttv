@@ -93,6 +93,20 @@ export const launchSchema = z.strictObject({
   no: price,
 });
 const ask = z.object({ price: price, quantity: size }).nullable();
+export const marketStatsSchema = z.strictObject({
+  participants: z.int().nonnegative(),
+  trades: z.int().nonnegative(),
+  volumeShares: z.int().nonnegative(),
+  volumeTicks: ticks,
+});
+export const executedOrderSchema = z.strictObject({
+  id: z.uuid(),
+  outcome,
+  quantity: size,
+  priceTick: price,
+  costTicks: ticks,
+  createdAt: utc,
+});
 export const marketSchema = z
   .object({
     episode: episodeSchema.optional(),
@@ -105,6 +119,7 @@ export const marketSchema = z
     open: z.boolean(),
     YES: ask,
     NO: ask,
+    stats: marketStatsSchema,
     resolution: resolutionSchema.nullable(),
   })
   .nullable();
@@ -112,6 +127,7 @@ export const positionSchema = z.object({
   YES: z.int().nonnegative(),
   NO: z.int().nonnegative(),
   redemption: redemptionSchema.nullable().optional(),
+  orders: z.array(executedOrderSchema).optional(),
 });
 export const receiptSchema = z.object({
   orderId: z.uuid(),
@@ -135,3 +151,5 @@ export type Launch = z.infer<typeof launchSchema>;
 export type Market = z.infer<typeof marketSchema>;
 export type Receipt = z.infer<typeof receiptSchema>;
 export type Position = z.infer<typeof positionSchema>;
+export type MarketStats = z.infer<typeof marketStatsSchema>;
+export type ExecutedOrder = z.infer<typeof executedOrderSchema>;

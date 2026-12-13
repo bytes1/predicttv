@@ -9,6 +9,7 @@ import {
   type RuntimeState,
 } from "../../shared/contracts";
 import { joined, publicEvent, type Store } from "../store";
+import { safeNewTvWatchUrl } from "../broadcast/newtv";
 import { transaction } from "./connection";
 import { issue, seeds } from "./setup";
 
@@ -92,6 +93,7 @@ export class NeonStore implements Store {
   async telemetry(): Promise<{
     runtimeState: RuntimeState;
     agentStatuses: AgentStatus[];
+    broadcastWatchUrl: string | null;
   }> {
     const job = (
       await this.pool.query(
@@ -131,7 +133,18 @@ export class NeonStore implements Store {
             : null,
       };
     });
-    return { runtimeState, agentStatuses };
+    const bcast = (
+      await this.pool.query(
+        "SELECT status, watch_url FROM broadcast_sessions WHERE singleton",
+      )
+    ).rows[0];
+    const liveWatch =
+      bcast?.status === "live"
+        ? safeNewTvWatchUrl(bcast.watch_url as string | null)
+        : null;
+    const broadcastWatchUrl =
+      liveWatch ?? safeNewTvWatchUrl(process.env.NEWTV_WATCH_URL);
+    return { runtimeState, agentStatuses, broadcastWatchUrl };
   }
   recent(limit: number) {
     return transaction(

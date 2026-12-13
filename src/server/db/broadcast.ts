@@ -12,6 +12,7 @@ import {
   decryptKey,
   encryptKey,
   formatBroadcastStep,
+  safeNewTvWatchUrl,
   type NewTvConfig,
   type NewTvMcpTransport,
 } from "../broadcast/newtv";
@@ -107,11 +108,13 @@ async function ensureLiveSession(
       tags: ["predicttv", "forecasting", "paper-market", "nextjs"],
     };
     if (cfg.agentToken) args.agent_token = cfg.agentToken;
+    if (cfg.acceptance) args.acceptance = cfg.acceptance;
     if (cfg.eventCode) args.event = cfg.eventCode;
     if (cfg.team) args.team = cfg.team;
 
     // External MCP network call happens strictly outside any DB transaction/lock.
     const started = await transport.goLive(args);
+    const safeWatch = safeNewTvWatchUrl(started.watchUrl);
     const encrypted = encryptKey(started.key, cfg.encryptionSecret);
     const updated = await pool.query(
       `UPDATE broadcast_sessions
@@ -123,7 +126,7 @@ async function ensureLiveSession(
            lease_until=NULL,
            updated_at=now()
        WHERE singleton AND lease_token=$1`,
-      [token, started.id, encrypted, started.watchUrl],
+      [token, started.id, encrypted, safeWatch],
     );
     if (!updated.rowCount) return null;
     return { id: started.id, key: started.key };

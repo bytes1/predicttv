@@ -14,8 +14,46 @@ The current Next.js application is in the workspace root by request. Run package
 | 07 | Settlement | Live Neon atomic settlement verified |
 | 08 | Rehearsal and evidence | Live Neon + MCP outbox verified, MiniMax/host pending |
 | 09 | Autonomous live runtime | Live Neon + NOAA cycle verified; MiniMax/NewTv creds pending |
+| 10 | Public participation & NewTv integration | Live Neon 2-browser + deploy config verified; MiniMax/host/NewTv auth pending |
 
 ## Fresh build log
+
+### Part 10 · Public participation and live NewTv.Dev integration · December 13, 2026 (UTC)
+
+- **Changed files & deployment config (no new database migrations required; reuses `001`–`006`):**
+  - `scripts/start-server.mjs`, `package.json`, `Dockerfile`, `.dockerignore`, `render.yaml`, `predicttv/ENV.example`: added cross-platform production start wrapper honoring `PORT` (default `3000`) and `HOSTNAME` (default `0.0.0.0`) while passing through explicit CLI flags (e.g. Playwright `-H`/`-p`); added multi-stage Node 22 LTS + `pnpm@10.27.0` non-root `Dockerfile` with `/healthz` health check and single-instance always-on `render.yaml` blueprint (`numInstances: 1`, `AGEN-Y866`, `PredictTV`, all secrets `sync: false`).
+  - `src/server/broadcast/newtv.ts`, `src/server/broadcast/cli.ts`, `src/server/db/broadcast.ts`, `src/server/db/store.ts`, `tests/unit/broadcast.test.ts`, `tests/e2e/shell.spec.ts`: inspected actual NewTv.Dev MCP schemas (`register_agent`, `go_live`, `broadcast_step`, `end_broadcast`); added `NEWTV_HACKATHON_EVENT_CODE = "AGEN-Y866"`, `NEWTV_DEFAULT_TEAM = "PredictTV"`, `NEWTV_TERMS_ACCEPTANCE` (`acceptance` forwarding), strict `safeNewTvWatchUrl()` (`https://newtv.dev/...` allowlist), `HttpNewTvMcpClient.registerAgent()`, explicit opt-in operator CLI `pnpm newtv:register --confirm-register` (refuses external registration without confirmation), and surfaced active `broadcast_sessions.watch_url` (or validated `NEWTV_WATCH_URL`) on `GET /api/world`; added `NEWTV_TERMS_ACCEPTANCE` to `.next/static` secret scan.
+  - `src/shared/contracts.ts`, `src/shared/market.ts`, `src/server/store.ts`, `src/server/api.ts`, `src/server/exchange.ts`, `src/server/db/exchange.ts`, `src/lib/village.ts`: exposed real SSE `connectedViewers` (`Hub.size`), real per-market `stats` (`participants`, `trades`, `volumeShares`, `volumeTicks` from `trades JOIN orders` using `t.buy_order_id`), and strictly private per-actor executed `orders` on `GET /api/me/positions`; added SSE-safe metadata refresh in `useVillage()` using functional state updates so incoming SSE events never overwrite refreshed telemetry.
+  - `src/components/village-menu.tsx`, `src/components/paper-market.tsx`, `src/components/activity.tsx`, `src/components/world/world.css`: added prominent `Join the Market` CTA button, `/?market=<id>` shareable deep-link auto-open, `Share Market` button (copies canonical public market URL with zero private parameters), live audience stats strip (`watching`, `traders`, `trades`, `cr volume`), active `NewTv.Dev Live` watch link (shown only when real watch URL is active), private `Executed orders` history in `Portfolio`, and responsive desktop/mobile (`390px`/`1440px`) styling.
+- **Executed checks & actual results (Windows PowerShell via `pnpm.cmd`; zero secrets printed):**
+  - **Offline & local production fixture checks:**
+    - `pnpm.cmd lint`: passed (0 errors, 0 warnings).
+    - `pnpm.cmd typecheck`: passed (0 errors).
+    - `pnpm.cmd test`: passed (7 files, **36/36** unit tests including `safeNewTvWatchUrl`, `AGEN-Y866`, `acceptance`, and `registerAgent` schema tests).
+    - `pnpm.cmd build`: passed (Next.js 16.5.1 Turbopack production build, 17 routes; outside sandbox for Windows NTFS junctions).
+    - `pnpm.cmd test:e2e`: passed (**9/9** Chromium E2E tests, 2.5m; verified `scripts/start-server.mjs`, 390px/1440px zero horizontal overflow, keyboard accessibility, and `.next/static` secret scan).
+  - **Live NeonDB + real NOAA SWPC + two-browser + loopback NewTv `AGEN-Y866` verification (`verify-part10-public.ts`, 5/5 passed):**
+    - Zero-viewer autonomous worker launched a real-NOAA market (using a clearly labeled local mock MiniMax harness because `MINIMAX_API_KEY`/`MINIMAX_MODEL` are unset) and started a loopback `AGEN-Y866` / `PredictTV` broadcast storing `watch_url` in NeonDB `broadcast_sessions`.
+    - `scripts/start-server.mjs` honored `PORT=4331` (`HOSTNAME=127.0.0.1`) with `/healthz`, `/api/health`, `/api/readiness`, and `/readyz` all returning HTTP `200` (`Cache-Control: no-store`).
+    - Two independent Chromium browser contexts joined (Browser A via `Join the Market` + `Share Market`, Browser B via shared `/?market=<id>` URL), received separate persistent NeonDB accounts, saw live `2 watching` (`Hub.size`), active `NewTv.Dev Live` watch link, and live market stats (`3 traders`, `3 trades`), executed valid paper trades (`3 YES @ 56t` and `2 NO @ 47t`), synchronized liquidity (`YES 96 @ 56t · NO 98 @ 47t`), and kept private executed orders strictly isolated in `Portfolio`.
+    - Full server restart preserved accounts, balances, positions, and executed orders with zero duplicate trades, zero duplicate markets, and `0` duplicate broadcast steps.
+    - Deterministic settlement credited Browser A (`1,001.32` credits / `100132` ticks) and Browser B (`999.06` credits / `99906` ticks), delivered every step with the participation URL, ran `end_broadcast` once (`0` duplicates on replay), and passed NeonDB conservation checks (`balanced`, `vault_zero`, `shares_zero`).
+  - **Real defects caught & fixed during live verification:**
+    - `PgExchange.market()` initially queried `count(t.id)` against `trades` (whose PK in `002_market.sql` is `buy_order_id`); caught immediately by live NeonDB and fixed to `count(t.buy_order_id)::int`.
+    - Fixed `useVillage()` SSE `onmessage` closure so incoming events merge onto latest state without clobbering refreshed `connectedViewers`/`broadcastWatchUrl`/`agentStatuses`.
+    - Observed NeonDB hourly `agent_calls` cap (`12`/hr) enforcing itself across repeated test runs.
+  - **Blocked / unverified live external actions (not fabricated; authorization & credentials required):**
+    - **Live MiniMax API probe & genuine live AI episode:** Blocked — `MINIMAX_API_KEY` and `MINIMAX_MODEL` are unset in `.env`.
+    - **Public always-on deployment:** Not executed — requires operator hosting account and explicit public deployment authorization.
+    - **Dedicated NewTv.Dev `register_agent`, Terms acceptance, and live public `go_live`:** Not executed — requires explicit operator authorization, `PUBLIC_APP_URL`, Terms acceptance, and `NEWTV_AGENT_TOKEN` / `NEWTV_API_KEY`.
+- **Environment variable names required for public live launch (never values):**
+  - `NODE_ENV=production`, `PORT` (set by host), `APP_MODE=live`, `APP_ORIGIN`, `PUBLIC_APP_URL`, `DATABASE_URL`, `DATABASE_URL_DIRECT`, `NEON_DEV_ENDPOINT`, `SESSION_SECRET` (≥32 chars), `ADMIN_SECRET` (≥32 chars), `AGENT_RUNTIME_ENABLED=true`, `SETTLEMENT_WORKER_ENABLED=true`, `AGENT_TICK_SECONDS=15`, `MINIMAX_API_KEY`, `MINIMAX_MODEL`, `MINIMAX_BASE_URL=https://api.minimax.io/v1`, `NEWTV_BROADCAST_ENABLED=true`, `NEWTV_MCP_URL=https://api.newtv.dev/mcp`, `NEWTV_AGENT_TOKEN` (or `NEWTV_API_KEY`), `NEWTV_TERMS_ACCEPTANCE` (if prompted), `NEWTV_WATCH_URL` (optional fallback), `NEWTV_EVENT_CODE=AGEN-Y866`, `NEWTV_TEAM=PredictTV`.
+- **Handoff for Part 11:**
+  1. Provision a single always-on HTTPS Node.js / Docker service (e.g., via `Dockerfile` + `render.yaml`, `numInstances: 1`, unbuffered SSE) and configure the private environment variables above.
+  2. Supply `MINIMAX_API_KEY` and `MINIMAX_MODEL`, verify one bounded live MiniMax request, and observe one genuine autonomous MiniMax episode (Scout/Athena/Forge/Review/Bull/Bear) through real NOAA post-deadline settlement and Episode 2 rotation.
+  3. With explicit authorization, register the dedicated PredictTV agent (`pnpm newtv:register --confirm-register`), complete human NewTv.Dev Terms acceptance if prompted, store `NEWTV_AGENT_TOKEN`, enable `NEWTV_BROADCAST_ENABLED=true` with `NEWTV_EVENT_CODE=AGEN-Y866` and `NEWTV_TEAM=PredictTV`, and confirm public viewers can open `PUBLIC_APP_URL` directly from the NewTv.Dev broadcast and trade paper credits live. No automatic commit or deployment performed.
+
+Suggested commit — `feat: add public deployment config, viewer onboarding, live audience stats, and NewTv watch integration`
 
 ### Part 09 · Autonomous live runtime · December 13, 2026 (UTC)
 
