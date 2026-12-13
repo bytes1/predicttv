@@ -13,8 +13,48 @@ The current Next.js application is in the workspace root by request. Run package
 | 05 | MiniMax episode | Fixture verified, live MiniMax credentials pending |
 | 07 | Settlement | Live Neon atomic settlement verified |
 | 08 | Rehearsal and evidence | Live Neon + MCP outbox verified, MiniMax/host pending |
+| 09 | Autonomous live runtime | Live Neon + NOAA cycle verified; MiniMax/NewTv creds pending |
 
 ## Fresh build log
+
+### Part 09 · Autonomous live runtime · December 13, 2026 (UTC)
+
+- **Changed files & additive migration:**
+  - `src/server/db/migrations/006_autonomous.sql` (new additive migration): adds `next_run_after`, `last_heartbeat_at`, `last_error`, and `episodes_completed` to `episode_job`; adds `last_action_at` to `agents`; creates `episode_history(market_id PRIMARY KEY, source_hash UNIQUE, rule_hash UNIQUE, status, completed_at)` for permanent cross-episode duplicate-market prevention; extends `broadcast_deliveries.status` to include `'uncertain'` with `uncertain_at`.
+  - `src/server/db/setup.ts`, `src/server/db/store.ts`: registered `006_autonomous` in `migrate()` and `NeonStore.ready()`; added `NeonStore.telemetry()` deriving `runtimeState` (`live` | `paused` | `offline`) from `episode_job.paused`/`last_heartbeat_at` and reading real per-citizen `agentStatuses` from `agents` (`Sentinel` remains strictly inactive).
+  - `src/server/agents/worker.ts`, `src/server/db/settlement.ts`: implemented continuous autonomous multi-episode execution without requiring connected viewers. Added `prepareNextEpisode()` (archives completed/rejected/failed episode into `episode_history`, guards against open markets or active settlement jobs, respects `next_run_after` cooldown, rotates `episode_job` to a new `market_id`, resets `broadcast_sessions` from `'ended'` to `'idle'`), duplicate `source_hash` pre-check against `episode_history` before any MiniMax call (`AWAITING_NEW_SOURCE`, 0 model calls), duplicate `rule_hash` guard, real `agents.public_status` & `last_action_at` updates across episode/settlement phases, continuous `runWorkerTick()` loop (`AGENT_TICK_SECONDS` clamped 5–300s, default 15s) updating `last_heartbeat_at`, and injectable `deps` for safe offline/mock testing.
+  - `src/server/broadcast/newtv.ts`, `src/server/db/broadcast.ts`, `src/app/api/admin/runtime/route.ts`: distinguished `RetryableBroadcastError` (HTTP `429`/`502`/`503`/`504`, `ECONNREFUSED`, `ENOTFOUND`) from `AmbiguousDeliveryError` (`TimeoutError`, `AbortError`, socket reset, HTTP `500`, malformed JSON after dispatch). Expired mid-send leases (`CRASHED_MID_SEND`) and ambiguous remote outcomes are recorded as `status = 'uncertain'` and never blindly resent; only confirmed pre-commit retryable errors retry within bounds. Surfaced redacted `episodes_completed`, `last_heartbeat_at`, `next_run_after`, `last_error`, and `broadcast.uncertain_count` on `GET /api/admin/runtime`.
+  - `src/shared/contracts.ts`, `src/server/store.ts`, `src/components/village-menu.tsx`, `src/components/paper-market.tsx`, `src/components/world/world.css`: added `runtimeState` and `agentStatuses` to `/api/world`; updated UI badge to clearly distinguish `DEMO FIXTURES — NOT LIVE`, `LIVE · DISCONNECTED`, `LIVE · PAUSED`, `LIVE · AUTONOMOUS`, and `LIVE · WORKER OFFLINE`; displayed real citizen statuses and UTC `lastActionAt` in `Citizens`; added live 1-second market & observation countdowns and real available liquidity (`Liquidity · YES N @ Pt · NO N @ Pt`) in `Markets`.
+  - `tests/unit/broadcast.test.ts`: added unit tests verifying ambiguous timeout -> `'uncertain'` (never retried) vs retryable `503` -> `'failed'`.
+- **Executed checks & actual results (Windows PowerShell via `pnpm.cmd`; zero secrets printed):**
+  - **Offline & local production fixture checks:**
+    - `pnpm.cmd lint`: passed (0 errors, 0 warnings).
+    - `pnpm.cmd typecheck`: passed (0 errors).
+    - `pnpm.cmd test`: passed (7 files, **35/35** unit tests).
+    - `pnpm.cmd build`: passed (Next.js 16.5.1 Turbopack production build, 17 routes; ran outside sandbox for Windows NTFS junctions).
+    - `pnpm.cmd test:e2e`: passed (**9/9** Chromium E2E tests, 2.5m; ran outside sandbox for Playwright server teardown).
+  - **Live NeonDB + real live NOAA SWPC verification (`verify-part09-autonomous.ts`, 7/7 passed):**
+    - Applied `006_autonomous` migration twice (repeatable) and `seed()` twice against real NeonDB (`DATABASE_URL` in `.env`); `NeonStore.ready() === true`.
+    - Fetched real live public NOAA SWPC GOES-18 primary readings over HTTPS (`2026-12-13T20:41:00.000Z`, `559 -> 559 -> 555 nW/m²`).
+    - Simulated an interrupted expired `episode_job` lease and executed `runWorkerTick()` with **zero viewers connected** against real NeonDB + real NOAA SWPC + a clearly labeled **local mock MiniMax decision harness** (MiniMax credentials unset): recovered expired lease, ran 6 bounded decisions, launched a real-NOAA market, and committed Bull's funded AI paper trade (`2 YES @ 56t`).
+    - Started `next start` (`APP_MODE=live`) and verified in Chromium that a live viewer observed `runtimeState === "live"`, real `agentStatuses` (`Maker: quoting`, `Sentinel: inactive`), real NOAA SWPC GOES-18 source link, live countdown, updated liquidity (`Liquidity · YES 98 @ 56t · NO 100 @ 47t`), and executed a human paper trade (`1 NO @ 47t`) alongside Bull's AI trade.
+    - Verified deterministic `closeMarket()` + `evaluateFeeds()` + atomic `settleMarket()` (YES): `balanced=true`, `vault_zero=true`, `shares_zero=true`.
+    - Verified post-settlement `prepareNextEpisode()` archived Episode 1 into `episode_history`, rotated to a fresh `market_id`, and skipped duplicate `source_hash` with **0 model calls** (`AWAITING_NEW_SOURCE`).
+    - Verified NeonDB `broadcast_deliveries` outbox marked a simulated `AmbiguousDeliveryError` as `status = 'uncertain'` once without blind resend while subsequent pending events continued delivering cleanly.
+  - **Skipped / blocked live external provider checks (never fabricated):**
+    - Live MiniMax API episode: blocked (`MINIMAX_API_KEY` and `MINIMAX_MODEL` unset in `.env`).
+    - Live NewTv.Dev MCP smoke test (`https://api.newtv.dev/mcp`): blocked (`NEWTV_BROADCAST_ENABLED`, `PUBLIC_APP_URL`, `NEWTV_AGENT_TOKEN` / `NEWTV_API_KEY`, Terms acceptance, and explicit public broadcasting authorization not configured).
+    - `pnpm test:integration`: skipped (separate disposable `TEST_DATABASE_URL` and `NEON_TEST_ENDPOINT` unset).
+- **Exact configuration names required in ignored `.env.local` to activate full live MiniMax + NewTv.Dev MCP (never commit or print values):**
+  - Core live runtime: `APP_MODE=live`, `APP_ORIGIN`, `PUBLIC_APP_URL`, `DATABASE_URL`, `DATABASE_URL_DIRECT`, `NEON_DEV_ENDPOINT`, `SESSION_SECRET` (≥32 random chars), `ADMIN_SECRET` (≥32 random chars).
+  - Autonomous AI agents: `AGENT_RUNTIME_ENABLED=true`, `SETTLEMENT_WORKER_ENABLED=true`, `AGENT_TICK_SECONDS=15`, `MINIMAX_API_KEY`, `MINIMAX_MODEL`, `MINIMAX_BASE_URL=https://api.minimax.io/v1` (optional caps: `MINIMAX_MAX_CALLS_PER_HOUR`, `MINIMAX_MAX_CALLS_PER_DAY`, `MINIMAX_MAX_TOKENS_PER_CALL`).
+  - Live NewTv.Dev MCP broadcasting: `NEWTV_BROADCAST_ENABLED=true`, `NEWTV_MCP_URL=https://api.newtv.dev/mcp`, `NEWTV_AGENT_TOKEN` (or `NEWTV_API_KEY`), plus optional `NEWTV_EVENT_CODE` and `NEWTV_TEAM` (and human Terms acceptance if NewTv returns HTTP `428`).
+- **Handoff for Part 10:**
+  1. Populate the missing MiniMax and live runtime variables in ignored `.env.local`, start `pnpm build && pnpm start`, and verify one real end-to-end MiniMax autonomous episode (Scout/Athena/Forge/Review/Bull/Bear) + real NOAA post-deadline settlement + subsequent Episode 2 auto-discovery after cooldown.
+  2. Once `NEWTV_AGENT_TOKEN` / `NEWTV_API_KEY`, `PUBLIC_APP_URL`, Terms acceptance, and public broadcast authorization are ready, perform one bounded real NewTv.Dev MCP smoke test and audit `GET /api/admin/runtime` (`broadcast.sent_count`, `broadcast.uncertain_count`).
+  3. Deploy to an approved long-lived HTTPS Node.js host supporting unbuffered SSE (single autonomous worker instance) and optionally add SSE-triggered background refresh of `world.agentStatuses` / `world.runtimeState` in `src/lib/village.ts` for tabs left open across multiple episodes. No automatic commit or deployment performed.
+
+Suggested commit — `feat: activate continuous autonomous runtime, live telemetry, and ambiguous broadcast safety`
 
 ### Live NeonDB + NewTv.Dev MCP Broadcast Adapter · December 13, 2026 (UTC)
 

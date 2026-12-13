@@ -75,7 +75,7 @@ async function control(req: Request, write: boolean) {
       }
       const episode = (
         await pool.query(
-          "SELECT status,paused,updated_at FROM episode_job WHERE singleton",
+          "SELECT status,paused,episodes_completed,last_heartbeat_at,next_run_after,last_error,updated_at FROM episode_job WHERE singleton",
         )
       ).rows[0];
       const settlement = (
@@ -88,7 +88,8 @@ async function control(req: Request, write: boolean) {
         await pool.query(
           `SELECT status,watch_url,last_event_id::text AS last_event_id,updated_at,
             (SELECT count(*)::int FROM broadcast_deliveries WHERE status='sent') AS sent_count,
-            (SELECT count(*)::int FROM broadcast_deliveries WHERE status IN ('pending','failed')) AS pending_count
+            (SELECT count(*)::int FROM broadcast_deliveries WHERE status IN ('pending','failed')) AS pending_count,
+            (SELECT count(*)::int FROM broadcast_deliveries WHERE status='uncertain') AS uncertain_count
            FROM broadcast_sessions WHERE singleton`,
         )
       ).rows[0];

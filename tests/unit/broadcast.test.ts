@@ -6,8 +6,10 @@ import { decisionEvent } from "../../src/server/agents/events";
 import { marketEvent, settlementEvent } from "../../src/server/exchange";
 import { joined } from "../../src/server/store";
 import {
+  AmbiguousDeliveryError,
   HttpNewTvMcpClient,
   NEWTV_DEFAULT_MCP_URL,
+  RetryableBroadcastError,
   TermsRequiredError,
   assertSafePublicText,
   decryptKey,
@@ -326,7 +328,7 @@ test("runBroadcast deduplicates committed events strictly once across repeated t
   };
 
   const firstRun = await runBroadcast(mockPool, { config: cfg, transport });
-  expect(firstRun).toEqual({ sent: 5, blocked: false });
+  expect(firstRun).toEqual({ sent: 5, uncertain: 0, blocked: false });
   expect(transport.goLive).toHaveBeenCalledTimes(1);
   expect(transport.broadcastStep).toHaveBeenCalledTimes(5);
   expect(transport.endBroadcast).toHaveBeenCalledTimes(1);
@@ -339,7 +341,105 @@ test("runBroadcast deduplicates committed events strictly once across repeated t
 
   // Re-running after restart produces ZERO duplicate broadcast calls.
   const secondRun = await runBroadcast(mockPool, { config: cfg, transport });
-  expect(secondRun).toEqual({ sent: 0, blocked: false });
+  expect(secondRun).toEqual({ sent: 0, uncertain: 0, blocked: false });
   expect(transport.goLive).toHaveBeenCalledTimes(1);
   expect(transport.broadcastStep).toHaveBeenCalledTimes(5);
+});
+
+test("ambiguous remote delivery failures mark uncertain without blind resend while 503 retries safely", async () => {
+  const cfg: NewTvConfig = {
+    enabled: true,
+    mcpUrl: NEWTV_DEFAULT_MCP_URL,
+    participationUrl: TEST_URL,
+    encryptionSecret: TEST_SECRET,
+  };
+  // HTTP 503 classifies as RetryableBroadcastError; timeout/abort classifies as AmbiguousDeliveryError.
+  const c503 = new HttpNewTvMcpClient(
+    cfg,
+    (async () => new Response("unavailable", { status: 503 })) as unknown as typeof fetch,
+  );
+  await expect(c503.broadcastStep({ id: "1", key: "k", text: "t" })).rejects.toBeInstanceOf(
+    RetryableBroadcastError,
+  );
+  const cTimeout = new HttpNewTvMcpClient(
+    cfg,
+    (async () => {
+      const e = new Error("aborted");
+      e.name = "TimeoutError";
+      throw e;
+    }) as unknown as typeof fetch,
+  );
+  await expect(cTimeout.broadcastStep({ id: "1", key: "k", text: "t" })).rejects.toBeInstanceOf(
+    AmbiguousDeliveryError,
+  );
+
+  // Verify runBroadcast marks ambiguous errors 'uncertain' and does NOT resend on subsequent ticks.
+  const mId = randomUUID();
+  const ev = marketEvent("1", mId, "MARKET_OPENED");
+  const encKey = encryptKey("k1", TEST_SECRET);
+  const deliveries = new Map<
+    string,
+    { event_id: string; event_type: string; status: string; attempts: number; lease_token: string | null }
+  >();
+  const mockPool = {
+    query: vi.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("SELECT paused FROM episode_job")) return { rows: [{ paused: false }], rowCount: 1 };
+      if (sql.includes("WHERE status='sending' AND lease_until")) return { rows: [], rowCount: 0 };
+      if (sql.includes("INSERT INTO broadcast_deliveries")) {
+        if (!deliveries.has(ev.id)) {
+          deliveries.set(ev.id, { event_id: ev.id, event_type: ev.type, status: "pending", attempts: 0, lease_token: null });
+        }
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes("SELECT count(*)::int AS n FROM broadcast_deliveries")) {
+        const n = Array.from(deliveries.values()).filter((d) => d.status === "pending" || (d.status === "failed" && d.attempts < 3)).length;
+        return { rows: [{ n }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT status, broadcast_id, broadcast_key_enc")) {
+        return { rows: [{ status: "live", broadcast_id: "b1", broadcast_key_enc: encKey }], rowCount: 1 };
+      }
+      if (sql.includes("FOR UPDATE SKIP LOCKED")) {
+        const d = deliveries.get(ev.id);
+        if (!d || !(d.status === "pending" || (d.status === "failed" && d.attempts < 3))) return { rows: [], rowCount: 0 };
+        d.status = "sending";
+        d.lease_token = params[0] as string;
+        d.attempts += 1;
+        return { rows: [{ ...d }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT id::text AS seq, public_payload FROM events")) {
+        return { rows: [{ seq: ev.id, public_payload: ev }], rowCount: 1 };
+      }
+      if (sql.includes("SET status='uncertain'")) {
+        const d = deliveries.get(params[0] as string);
+        if (d) {
+          d.status = "uncertain";
+          d.lease_token = null;
+        }
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }),
+  } as unknown as Pool;
+
+  const ambiguousTransport: NewTvMcpTransport = {
+    goLive: vi.fn(),
+    broadcastStep: vi.fn(async () => {
+      throw new AmbiguousDeliveryError("AMBIGUOUS_NETWORK");
+    }),
+    endBroadcast: vi.fn(),
+  };
+
+  expect(await runBroadcast(mockPool, { config: cfg, transport: ambiguousTransport })).toEqual({
+    sent: 0,
+    uncertain: 1,
+    blocked: false,
+  });
+  expect(deliveries.get("1")?.status).toBe("uncertain");
+  // Next tick MUST NOT resend the uncertain delivery.
+  expect(await runBroadcast(mockPool, { config: cfg, transport: ambiguousTransport })).toEqual({
+    sent: 0,
+    uncertain: 0,
+    blocked: false,
+  });
+  expect(ambiguousTransport.broadcastStep).toHaveBeenCalledTimes(1);
 });

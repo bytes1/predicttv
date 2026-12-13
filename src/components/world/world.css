@@ -267,6 +267,17 @@
 .payout {display:grid;gap:4px;padding:11px;border-radius:9px;background:#ffffff0d;border:1px solid #ffffff24}
 .payout strong {color:#85efc3;font-size:15px}
 .payout small {color:#d8d2e4;font-size:12px}
+.bar .badge[data-state="live"] i {background:#72e5ad;box-shadow:0 0 9px #72e5ad99}
+.bar .badge[data-state="paused"] i {background:#fbbf24;box-shadow:0 0 9px #fbbf2499}
+.bar .badge[data-state="disconnected"] i,
+.bar .badge[data-state="offline"] i {background:#f87171;box-shadow:0 0 9px #f8717199}
+.residents li {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.agent-meta {display:flex;align-items:center;gap:8px;font-size:12px;color:#c2b9d7}
+.agent-meta em {font-style:normal;text-transform:uppercase;letter-spacing:.05em;font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;background:#ffffff14;color:#ffcf75}
+.agent-meta em[data-status="inactive"] {background:#ffffff0a;color:#8e86a4}
+.agent-meta em[data-status="quoting"],
+.agent-meta em[data-status="forecasted"] {background:#163d35;color:#85efc3}
+.liquidity {font-size:12px;color:#d8d2e4;padding:6px 10px;border-radius:8px;background:#ffffff0b}
 .chat-bubble {
   display: grid;
   gap: 2px;

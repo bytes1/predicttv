@@ -260,6 +260,8 @@ function parseMcpToolPayload(rawBody: string): Record<string, unknown> {
 }
 
 export class TermsRequiredError extends Error {}
+export class RetryableBroadcastError extends Error {}
+export class AmbiguousDeliveryError extends Error {}
 
 export interface NewTvMcpTransport {
   goLive(args: Record<string, unknown>): Promise<{
@@ -297,26 +299,50 @@ export class HttpNewTvMcpClient implements NewTvMcpTransport {
     if (this.cfg.apiKey) {
       headers.Authorization = "Bearer " + this.cfg.apiKey;
     }
-    const response = await this.fetchImpl(this.cfg.mcpUrl, {
-      method: "POST",
-      redirect: "error",
-      cache: "no-store",
-      signal: AbortSignal.timeout(15000),
-      headers,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: randomUUID(),
-        method: "tools/call",
-        params: { name, arguments: args },
-      }),
-    });
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.cfg.mcpUrl, {
+        method: "POST",
+        redirect: "error",
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: randomUUID(),
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      });
+    } catch (err) {
+      const code =
+        (err as { cause?: { code?: string }; code?: string })?.cause?.code ??
+        (err as { code?: string })?.code ??
+        "";
+      if (["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(code)) {
+        throw new RetryableBroadcastError("CONNECT_UNAVAILABLE");
+      }
+      // Timeouts, aborts, or socket resets after dispatch may have reached NewTv remotely.
+      throw new AmbiguousDeliveryError("AMBIGUOUS_NETWORK");
+    }
     if (response.status === 428) {
       throw new TermsRequiredError("TERMS_REQUIRED");
+    }
+    if ([429, 502, 503, 504].includes(response.status)) {
+      throw new RetryableBroadcastError("MCP_HTTP_" + response.status);
+    }
+    if (response.status >= 500) {
+      throw new AmbiguousDeliveryError("AMBIGUOUS_HTTP_" + response.status);
     }
     if (!response.ok) {
       throw Error("MCP_HTTP_" + response.status);
     }
-    const payload = parseMcpToolPayload(await readBoundedText(response, 65536));
+    let payload: Record<string, unknown>;
+    try {
+      payload = parseMcpToolPayload(await readBoundedText(response, 65536));
+    } catch {
+      throw new AmbiguousDeliveryError("AMBIGUOUS_RESPONSE");
+    }
     if (typeof payload.tell_user === "string" && !payload.id) {
       throw new TermsRequiredError("TERMS_REQUIRED");
     }

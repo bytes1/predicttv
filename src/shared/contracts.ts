@@ -58,12 +58,40 @@ export const citizens = [
   "Echo",
   "Sentinel",
 ] as const;
+export const runtimeStateSchema = z.enum([
+  "fixture",
+  "live",
+  "paused",
+  "offline",
+]);
+export const agentPublicStatusSchema = z.enum([
+  "inactive",
+  "idle",
+  "scanning",
+  "researching",
+  "proposing",
+  "reviewing",
+  "forecasted",
+  "quoting",
+  "verifying",
+  "narrating",
+]);
+export const agentStatusSchema = z.strictObject({
+  name: z.enum(citizens),
+  enabled: z.boolean(),
+  status: agentPublicStatusSchema,
+  lastActionAt: utc.nullable(),
+});
 export const worldSchema = z.strictObject({
   mode: z.enum(["fixture", "live"]),
+  runtimeState: runtimeStateSchema,
   cursor: ticks,
   events: z.array(eventSchema).max(20),
   citizens: z.array(z.enum(citizens)).max(9),
+  agentStatuses: z.array(agentStatusSchema).max(9),
 });
+export type RuntimeState = z.infer<typeof runtimeStateSchema>;
+export type AgentStatus = z.infer<typeof agentStatusSchema>;
 export type World = z.infer<typeof worldSchema>;
 export const csrfSchema = z.strictObject({
   token: z.string().regex(/^[a-f0-9]{64}$/),

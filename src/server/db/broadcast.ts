@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { eventSchema } from "../../shared/contracts";
 import {
+  AmbiguousDeliveryError,
   BROADCASTABLE_EVENTS,
   HttpNewTvMcpClient,
+  RetryableBroadcastError,
   TermsRequiredError,
   assertSafePublicText,
   broadcastConfig,
@@ -147,15 +149,25 @@ export async function runBroadcast(
     transport?: NewTvMcpTransport;
     maxBatch?: number;
   } = {},
-): Promise<{ sent: number; blocked: boolean }> {
+): Promise<{ sent: number; uncertain: number; blocked: boolean }> {
   const cfg =
     options.config !== undefined ? options.config : broadcastConfig(process.env);
-  if (!cfg) return { sent: 0, blocked: false };
+  if (!cfg) return { sent: 0, uncertain: 0, blocked: false };
 
   const paused = (
     await pool.query("SELECT paused FROM episode_job WHERE singleton")
   ).rows[0]?.paused;
-  if (paused) return { sent: 0, blocked: false };
+  if (paused) return { sent: 0, uncertain: 0, blocked: false };
+
+  // Any row whose sending lease expired after a crash has ambiguous remote delivery state:
+  // mark it 'uncertain' instead of blindly resending and risking a duplicate remote step.
+  const crashed = await pool.query(
+    `UPDATE broadcast_deliveries
+     SET status='uncertain',uncertain_at=clock_timestamp(),lease_token=NULL,lease_until=NULL,
+         last_error='CRASHED_MID_SEND',updated_at=now()
+     WHERE status='sending' AND lease_until<clock_timestamp()`,
+  );
+  let uncertain = crashed.rowCount ?? 0;
 
   await syncBroadcastOutbox(pool);
 
@@ -165,7 +177,7 @@ export async function runBroadcast(
        WHERE status='pending' OR (status='failed' AND attempts<3)`,
     )
   ).rows[0]?.n;
-  if (!pendingCheck) return { sent: 0, blocked: false };
+  if (!pendingCheck) return { sent: 0, uncertain, blocked: false };
 
   const transport = options.transport ?? new HttpNewTvMcpClient(cfg);
   const session = await ensureLiveSession(pool, cfg, transport);
@@ -173,7 +185,7 @@ export async function runBroadcast(
     const status = (
       await pool.query("SELECT status FROM broadcast_sessions WHERE singleton")
     ).rows[0]?.status;
-    return { sent: 0, blocked: status === "blocked_terms" };
+    return { sent: 0, uncertain, blocked: status === "blocked_terms" };
   }
 
   let sent = 0;
@@ -253,14 +265,30 @@ export async function runBroadcast(
         err instanceof Error
           ? err.message.replace(/[^A-Z0-9_]/gi, "_").slice(0, 48)
           : "MCP_ERROR";
-      await pool
-        .query(
-          `UPDATE broadcast_deliveries
-           SET status='failed', lease_token=NULL, lease_until=NULL, last_error=$3, updated_at=now()
-           WHERE event_id=$1 AND lease_token=$2`,
-          [eventId, token, code],
-        )
-        .catch(() => {});
+      if (err instanceof RetryableBroadcastError) {
+        await pool
+          .query(
+            `UPDATE broadcast_deliveries
+             SET status='failed', lease_token=NULL, lease_until=NULL, last_error=$3, updated_at=now()
+             WHERE event_id=$1 AND lease_token=$2`,
+            [eventId, token, code],
+          )
+          .catch(() => {});
+      } else {
+        // Ambiguous or post-dispatch error: never blindly resend a potentially delivered remote step.
+        uncertain += 1;
+        const label =
+          err instanceof AmbiguousDeliveryError ? code : "AMBIGUOUS_" + code;
+        await pool
+          .query(
+            `UPDATE broadcast_deliveries
+             SET status='uncertain', uncertain_at=clock_timestamp(), lease_token=NULL, lease_until=NULL,
+                 last_error=$3, updated_at=now()
+             WHERE event_id=$1 AND lease_token=$2`,
+            [eventId, token, label.slice(0, 48)],
+          )
+          .catch(() => {});
+      }
       break;
     }
   }
@@ -294,5 +322,5 @@ export async function runBroadcast(
     }
   }
 
-  return { sent, blocked: false };
+  return { sent, uncertain, blocked: false };
 }

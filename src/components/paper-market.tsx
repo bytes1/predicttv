@@ -21,6 +21,17 @@ function formatCredits(ticksValue: string) {
   return whole.toLocaleString("en-US") + "." + frac;
 }
 
+function formatCountdown(targetIso: string, nowMs: number) {
+  const diff = Math.max(0, Math.floor((Date.parse(targetIso) - nowMs) / 1000));
+  const hrs = Math.floor(diff / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  const secs = diff % 60;
+  const pad = (v: number) => String(v).padStart(2, "0");
+  return hrs > 0
+    ? `${hrs}h ${pad(mins)}m ${pad(secs)}s`
+    : `${pad(mins)}m ${pad(secs)}s`;
+}
+
 const reasonCopy: Record<EvidenceReason, string> = {
   OBSERVED_AT_OR_ABOVE: "Completed observation met or exceeded the threshold.",
   OBSERVED_BELOW: "Completed observation stayed below the threshold.",
@@ -191,7 +202,15 @@ export function PaperMarket({
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
   const [revision, setRevision] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const attempt = useRef<{ body: string; key: string } | null>(null);
+  const liveCountdownActive =
+    !!market && (market.open || market.state === "CLOSED");
+  useEffect(() => {
+    if (!liveCountdownActive) return;
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [liveCountdownActive]);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -333,10 +352,26 @@ export function PaperMarket({
       {market.episode && <Forecasts episode={market.episode} id={market.id} />}
       <small>
         {market.open
-          ? "Closes " + market.closeAt.replace("T", " ").slice(0, 19) + " UTC"
-          : market.state}{" "}
+          ? "Closes in " +
+            formatCountdown(market.closeAt, nowMs) +
+            " (" +
+            market.closeAt.replace("T", " ").slice(11, 19) +
+            " UTC)"
+          : market.state === "CLOSED" && market.observationAt
+            ? "Awaiting observation · " +
+              formatCountdown(
+                new Date(Date.parse(market.observationAt) + 60000).toISOString(),
+                nowMs,
+              )
+            : market.state}{" "}
         · 100 ticks = 1 credit
       </small>
+      {market.open && (
+        <div className="liquidity">
+          Liquidity · YES {market.YES ? `${market.YES.quantity} @ ${market.YES.price}t` : "0"} ·
+          NO {market.NO ? `${market.NO.quantity} @ ${market.NO.price}t` : "0"}
+        </div>
+      )}
       {(["YES", "NO"] as const).map((s) => (
         <Button
           key={s}

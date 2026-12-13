@@ -52,6 +52,22 @@ export default function VillageMenu() {
   const [site,setSite]=useState<number>();
   const fallback=()=>setPlain(true);
   const { world, account, status, failed, retry } = useVillage();
+  const runtimeBadge =
+    !world || world.runtimeState === "fixture"
+      ? "DEMO FIXTURES — NOT LIVE"
+      : status !== "Connected"
+        ? "LIVE · DISCONNECTED"
+        : world.runtimeState === "paused"
+          ? "LIVE · PAUSED"
+          : world.runtimeState === "live"
+            ? "LIVE · AUTONOMOUS"
+            : "LIVE · WORKER OFFLINE";
+  const badgeTone =
+    !world || world.runtimeState === "fixture"
+      ? "fixture"
+      : status !== "Connected"
+        ? "disconnected"
+        : world.runtimeState;
   return (
     <main className={plain ? "stage plain" : "stage village"}>
       {!plain&&<CanvasBoundary fallback={fallback}><Village events={world?.events} event={world?.events.at(-1)} fallback={fallback}
@@ -60,11 +76,9 @@ export default function VillageMenu() {
           nav.current?.querySelectorAll("button")[[2,0,1,0,2][i]]?.click();
         }}/></CanvasBoundary>}
       <header className="bar">
-        <Badge className="badge">
+        <Badge className="badge" data-state={badgeTone}>
           <i aria-hidden />
-          {world?.mode === "live"
-            ? "PAPER MODE"
-            : "DEMO FIXTURES — NOT LIVE"}
+          {runtimeBadge}
         </Badge>
         <Sheet>
           <SheetTrigger
@@ -138,8 +152,26 @@ export default function VillageMenu() {
                 )}
                 {name === "Citizens" && (
                   <ul className="residents">
-                    {world?.citizens.map((c) => (
-                      <li key={c}>{c}</li>
+                    {(
+                      world?.agentStatuses ??
+                      world?.citizens.map((c) => ({
+                        name: c,
+                        enabled: c !== "Sentinel",
+                        status: c === "Sentinel" ? "inactive" : "idle",
+                        lastActionAt: null,
+                      }))
+                    )?.map((a) => (
+                      <li key={a.name}>
+                        <span>{a.name}</span>
+                        <span className="agent-meta">
+                          <em data-status={a.status}>{a.status}</em>
+                          {a.lastActionAt && (
+                            <time dateTime={a.lastActionAt}>
+                              {a.lastActionAt.slice(11, 19)} UTC
+                            </time>
+                          )}
+                        </span>
+                      </li>
                     ))}
                   </ul>
                 )}

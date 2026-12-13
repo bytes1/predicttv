@@ -111,6 +111,12 @@ async function releaseOffersAndCloseLocked(
     "UPDATE markets SET state='CLOSED',closed_at=clock_timestamp() WHERE id=$1",
     [marketId],
   );
+  await c.query(
+    "UPDATE agents SET enabled=true,public_status='idle',last_action_at=clock_timestamp() WHERE role='Maker'",
+  );
+  await c.query(
+    "UPDATE agents SET enabled=true,public_status='verifying',last_action_at=clock_timestamp() WHERE role='Oracle'",
+  );
   const obsCompleteAt = spec.episode
     ? new Date(
         Date.parse(spec.episode.rule.observationTime) +
@@ -200,6 +206,12 @@ async function applyFinalSettlementLocked(
     await c.query(
       "UPDATE markets SET state='DISPUTED',outcome='DISPUTED',settled_at=clock_timestamp() WHERE id=$1",
       [marketId],
+    );
+    await c.query(
+      "UPDATE agents SET enabled=true,public_status='idle',last_action_at=clock_timestamp() WHERE role='Oracle'",
+    );
+    await c.query(
+      "UPDATE agents SET enabled=true,public_status='narrating',last_action_at=clock_timestamp() WHERE role='Echo'",
     );
     await c.query(
       `UPDATE settlement_jobs
@@ -361,6 +373,12 @@ async function applyFinalSettlementLocked(
   await c.query(
     "UPDATE markets SET state=$2,outcome=$3,settled_at=clock_timestamp() WHERE id=$1",
     [marketId, nextState, res.outcome],
+  );
+  await c.query(
+    "UPDATE agents SET enabled=true,public_status='idle',last_action_at=clock_timestamp() WHERE role IN ('Oracle','Maker')",
+  );
+  await c.query(
+    "UPDATE agents SET enabled=true,public_status='narrating',last_action_at=clock_timestamp() WHERE role='Echo'",
   );
   await c.query(
     `UPDATE settlement_jobs

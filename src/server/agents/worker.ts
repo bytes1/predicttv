@@ -14,6 +14,7 @@ import { configuration, modelDecision } from "./model";
 export const claimSQL = `UPDATE episode_job SET status='running',lease_token=$1,
  lease_until=clock_timestamp()+interval '90 seconds',updated_at=now(),attempts=attempts+1
  WHERE singleton AND NOT paused AND status IN ('pending','running') AND attempts<4
+ AND next_run_after<=clock_timestamp()
  AND (lease_until IS NULL OR lease_until<clock_timestamp()) RETURNING *`;
 
 export function budgetOK(
@@ -24,42 +25,182 @@ export function budgetOK(
 ) {
   return hour < limits.hour && day < limits.day && tries < 2;
 }
-export async function runEpisode(pool: Pool) {
-  const config = configuration();
+
+const roleAgentStatus: Record<Role, { agent: string; status: string }> = {
+  Scout: { agent: "Scout", status: "scanning" },
+  Athena: { agent: "Athena", status: "researching" },
+  Forge: { agent: "Forge", status: "proposing" },
+  Review: { agent: "Athena", status: "reviewing" },
+  Bull: { agent: "Bull", status: "forecasted" },
+  Bear: { agent: "Bear", status: "forecasted" },
+};
+
+async function setAgentStatus(
+  c: PoolClient | Pool,
+  role: string,
+  status: string,
+) {
+  if (role === "Sentinel") return;
+  await c.query(
+    `UPDATE agents SET enabled=true,public_status=$2,last_action_at=clock_timestamp()
+     WHERE role=$1`,
+    [role, status],
+  );
+}
+
+export async function prepareNextEpisode(
+  pool: Pool,
+  options: { ignoreCooldown?: boolean } = {},
+): Promise<boolean> {
+  return transaction(pool, async (c) => {
+    const job = (
+      await c.query(
+        `SELECT market_id,paused,status,source_hash,rule_hash,
+         (clock_timestamp()>=next_run_after) AS cooldown_done
+         FROM episode_job WHERE singleton FOR UPDATE`,
+      )
+    ).rows[0];
+    if (!job || job.paused) return false;
+    if (!["complete", "rejected", "failed"].includes(job.status)) return false;
+    if (!options.ignoreCooldown && !job.cooldown_done) return false;
+
+    const active = (
+      await c.query(
+        `SELECT
+          EXISTS(SELECT 1 FROM markets WHERE state IN ('OPEN','CLOSED')) AS active_market,
+          EXISTS(SELECT 1 FROM settlement_jobs WHERE phase IN ('close','verify')) AS active_settlement`,
+      )
+    ).rows[0];
+    if (active?.active_market || active?.active_settlement) return false;
+
+    if (job.source_hash) {
+      await c.query(
+        `INSERT INTO episode_history(market_id,source_hash,rule_hash,status)
+         VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+        [job.market_id, job.source_hash, job.rule_hash ?? null, job.status],
+      );
+    }
+
+    await c.query(
+      `UPDATE episode_job
+       SET market_id=gen_random_uuid(),
+           status='pending',
+           lease_token=NULL,
+           lease_until=NULL,
+           attempts=0,
+           source=NULL,
+           source_hash=NULL,
+           rule_hash=NULL,
+           close_at=NULL,
+           decisions='{}',
+           calls='{}',
+           last_error=NULL,
+           next_run_after=clock_timestamp(),
+           updated_at=now()
+       WHERE singleton`,
+    );
+    await c.query(
+      "UPDATE agents SET enabled=true,public_status='idle' WHERE role<>'Sentinel'",
+    );
+    await c.query(
+      `UPDATE broadcast_sessions
+       SET status='idle',broadcast_id=NULL,broadcast_key_enc=NULL,watch_url=NULL,lease_token=NULL,lease_until=NULL,updated_at=now()
+       WHERE singleton AND status='ended'`,
+    );
+    return true;
+  });
+}
+
+export interface EpisodeDeps {
+  discover?: typeof discover;
+  decide?: typeof modelDecision;
+  config?: ReturnType<typeof configuration>;
+  now?: () => number;
+}
+
+export async function runEpisode(pool: Pool, deps: EpisodeDeps = {}) {
+  const config = deps.config ?? configuration();
+  const clock = deps.now ?? Date.now;
+  const discoverFn = deps.discover ?? discover;
+  const decideFn = deps.decide ?? modelDecision;
+
   const token = randomUUID();
   const job = (await pool.query(claimSQL, [token])).rows[0];
-  if (!job) return;
-  const id = job.market_id;
+  if (!job) return false;
+  const id = job.market_id as string;
+
   async function fence(c: PoolClient) {
     const held = await c.query(
-      `UPDATE episode_job SET lease_until=clock_timestamp()+interval '90 seconds',updated_at=now()
-    WHERE singleton AND status='running' AND NOT paused AND lease_token=$1 AND lease_until>clock_timestamp() RETURNING calls`,
+      `UPDATE episode_job SET lease_until=clock_timestamp()+interval '90 seconds',
+       last_heartbeat_at=clock_timestamp(),updated_at=now()
+       WHERE singleton AND status='running' AND NOT paused AND lease_token=$1
+         AND lease_until>clock_timestamp() RETURNING calls`,
       [token],
     );
     if (!held.rowCount) throw Error("Lease expired");
     return held.rows[0].calls;
   }
-  async function finish(status: string) {
+
+  async function finish(
+    status: "complete" | "failed" | "rejected",
+    errorCode: string | null = null,
+  ) {
+    const cooldown = status === "complete" ? "60 seconds" : "120 seconds";
     await pool.query(
-      `UPDATE episode_job SET status=$2,lease_token=NULL,lease_until=NULL,updated_at=now()
-    WHERE lease_token=$1 AND NOT paused AND lease_until>clock_timestamp()`,
-      [token, status],
+      `UPDATE episode_job
+       SET status=$2,
+           lease_token=NULL,
+           lease_until=NULL,
+           last_error=$3,
+           next_run_after=clock_timestamp()+$4::interval,
+           episodes_completed=episodes_completed+CASE WHEN $2='complete' THEN 1 ELSE 0 END,
+           updated_at=now()
+       WHERE lease_token=$1 AND NOT paused AND lease_until>clock_timestamp()`,
+      [token, status, errorCode, cooldown],
     );
   }
+
   try {
     const existing = (
       await pool.query("SELECT id,spec FROM markets WHERE state='OPEN'")
     ).rows[0];
-    if (existing && existing.id !== id) return await finish("rejected");
+    if (existing && existing.id !== id) {
+      await finish("rejected", "OPEN_MARKET_EXISTS");
+      return true;
+    }
     let spec = existing ? launchSchema.parse(existing.spec) : undefined;
     if (!spec) {
+      await setAgentStatus(pool, "Scout", "scanning");
       const s = job.source
-        ? checkSource(job.source, Date.now())
-        : await discover();
+        ? checkSource(job.source, clock())
+        : await discoverFn();
+
+      if (!job.source) {
+        const duplicate = (
+          await pool.query(
+            "SELECT 1 FROM episode_history WHERE source_hash=$1",
+            [s.hash],
+          )
+        ).rows.length;
+        if (duplicate) {
+          await pool.query(
+            `UPDATE episode_job
+             SET status='pending',lease_token=NULL,lease_until=NULL,attempts=0,
+                 next_run_after=clock_timestamp()+interval '60 seconds',
+                 last_error='AWAITING_NEW_SOURCE',updated_at=now()
+             WHERE singleton AND lease_token=$1`,
+            [token],
+          );
+          await setAgentStatus(pool, "Scout", "idle");
+          return false;
+        }
+      }
+
       const closeAt = new Date(
-        job.close_at ?? (Math.floor(Date.now() / 60000) + 9) * 60000,
+        job.close_at ?? (Math.floor(clock() / 60000) + 9) * 60000,
       ).toISOString();
-      if (!job.source)
+
+      if (!job.source) {
         await transaction(pool, async (c) => {
           await fence(c);
           await c.query(
@@ -67,12 +208,16 @@ export async function runEpisode(pool: Pool) {
             [s, s.hash, closeAt],
           );
         });
+      }
+
       const answers = job.decisions;
       for (const role of roles) {
         if (answers[role]) continue;
+        const { agent, status: activeStatus } = roleAgentStatus[role];
+        await setAgentStatus(pool, agent, activeStatus);
         for (let attempt = 0; attempt < 2; attempt++) {
-          checkSource(s, Date.now());
-          if (Date.now() >= Date.parse(closeAt)) throw Error("Expired");
+          checkSource(s, clock());
+          if (clock() >= Date.parse(closeAt)) throw Error("EXPIRED");
           const usage = await transaction(pool, async (c) => {
             const calls = await fence(c);
             const counts = (
@@ -80,7 +225,7 @@ export async function runEpisode(pool: Pool) {
             FROM model_usage WHERE started_at>now()-interval '24 hours'`)
             ).rows[0];
             if (!budgetOK(counts.hour, counts.day, calls[role] ?? 0, config))
-              throw Error("Call limit");
+              throw Error("CALL_LIMIT");
             calls[role] = (calls[role] ?? 0) + 1;
             await c.query("UPDATE episode_job SET calls=$1 WHERE singleton", [
               calls,
@@ -94,9 +239,9 @@ export async function runEpisode(pool: Pool) {
           });
           let result;
           try {
-            result = await modelDecision(role, s, closeAt, answers, config);
+            result = await decideFn(role, s, closeAt, answers, config);
           } catch {
-            if (attempt) throw Error("Provider failed");
+            if (attempt) throw Error("PROVIDER_FAILED");
             await new Promise((r) => setTimeout(r, 1500));
             continue;
           }
@@ -115,40 +260,73 @@ export async function runEpisode(pool: Pool) {
               "UPDATE episode_job SET decisions=$1 WHERE singleton",
               [answers],
             );
+            await setAgentStatus(c, agent, activeStatus);
             if (rejected) {
               await c.query(
-                "UPDATE episode_job SET status='rejected',lease_token=NULL,lease_until=NULL WHERE singleton",
+                `INSERT INTO episode_history(market_id,source_hash,rule_hash,status)
+                 VALUES($1,$2,NULL,'rejected') ON CONFLICT DO NOTHING`,
+                [id, s.hash],
               );
-            } else await publish(c, role, id);
+              await c.query(
+                `UPDATE episode_job
+                 SET status='rejected',lease_token=NULL,lease_until=NULL,
+                     next_run_after=clock_timestamp()+interval '120 seconds',
+                     last_error='PROPOSAL_REJECTED',updated_at=now()
+                 WHERE singleton`,
+              );
+            } else {
+              await publish(c, role, id);
+            }
           });
-          if (rejected) return;
+          if (rejected) return true;
           break;
         }
       }
-      spec = assemble(id, s, closeAt, answers, Date.now());
+      spec = assemble(id, s, closeAt, answers, clock());
       const hash = spec.episode!.ruleHash;
       await launch(pool, spec, async (c) => {
         await fence(c);
+        const dupRule = (
+          await c.query("SELECT 1 FROM episode_history WHERE rule_hash=$1", [
+            hash,
+          ])
+        ).rows.length;
+        if (dupRule) throw Error("DUPLICATE_RULE");
         await c.query("UPDATE episode_job SET rule_hash=$1 WHERE singleton", [
           hash,
         ]);
+        await setAgentStatus(c, "Maker", "quoting");
+        await setAgentStatus(c, "Echo", "narrating");
       });
     }
-    if (!spec.episode || spec.fixture) throw Error("Invalid episode");
+    if (!spec.episode || spec.fixture) throw Error("INVALID_EPISODE");
     for (const name of ["Bull", "Bear"] as const) {
       const order = agentOrder(id, spec.episode[name]);
-      if (order && Date.now() < Date.parse(spec.closeAt)) {
+      if (order && clock() < Date.parse(spec.closeAt)) {
         const actor = seeds.find((seed) => seed.name === name)!.id;
         await new PgExchange(pool).buy(actor, id, order, async (c) => {
           await fence(c);
+          await setAgentStatus(c, name, "forecasted");
         });
       }
     }
+    await pool.query(
+      `INSERT INTO episode_history(market_id,source_hash,rule_hash,status)
+       VALUES($1,$2,$3,'complete') ON CONFLICT DO NOTHING`,
+      [id, spec.episode.source.hash, spec.episode.ruleHash],
+    );
     await finish("complete");
-  } catch {
-    await finish("failed");
+    return true;
+  } catch (err) {
+    const code =
+      err instanceof Error
+        ? err.message.replace(/[^A-Z0-9_]/gi, "_").slice(0, 48)
+        : "EPISODE_FAILED";
+    await finish("failed", code);
+    return true;
   }
 }
+
 async function publish(c: PoolClient, role: Role, market: string) {
   const { rows } = await c.query(
     "UPDATE event_cursor_lock SET cursor_id=cursor_id+1 WHERE singleton RETURNING cursor_id::text",
@@ -160,56 +338,61 @@ async function publish(c: PoolClient, role: Role, market: string) {
   ]);
 }
 
+export async function runWorkerTick(
+  pool: Pool,
+  options: {
+    episodeDeps?: EpisodeDeps;
+    runEpisodeEnabled?: boolean;
+    runBroadcastEnabled?: boolean;
+    ignoreCooldown?: boolean;
+  } = {},
+) {
+  await pool.query(
+    "UPDATE episode_job SET last_heartbeat_at=clock_timestamp() WHERE singleton",
+  );
+  // 1. Recover and close/settle overdue markets before any new discovery or trading.
+  await runSettlement(pool);
+  // 2. Continuously prepare and execute bounded autonomous MiniMax episodes.
+  const episodeEnabled =
+    options.runEpisodeEnabled ?? process.env.AGENT_RUNTIME_ENABLED === "true";
+  if (episodeEnabled) {
+    await prepareNextEpisode(pool, {
+      ignoreCooldown: options.ignoreCooldown,
+    });
+    await runEpisode(pool, options.episodeDeps);
+  }
+  // 3. Publish committed public events via NewTv.Dev MCP outbox when enabled.
+  const broadcastEnabled =
+    options.runBroadcastEnabled ??
+    process.env.NEWTV_BROADCAST_ENABLED === "true";
+  if (broadcastEnabled) {
+    await runBroadcast(pool);
+  }
+}
+
 export function start(pool: Pool) {
   const state = globalThis as typeof globalThis & {
     episodeTimer?: ReturnType<typeof setInterval>;
   };
   if (state.episodeTimer) return;
+  const rawSeconds = Number(process.env.AGENT_TICK_SECONDS ?? 15);
+  const tickMs =
+    Number.isFinite(rawSeconds) && rawSeconds >= 5 && rawSeconds <= 300
+      ? Math.round(rawSeconds * 1000)
+      : 15000;
   let busy = false;
   async function tick() {
     if (busy) return;
     busy = true;
     try {
-      // Recover and close overdue markets before any new episode trading.
-      await runSettlement(pool);
-      if (process.env.AGENT_RUNTIME_ENABLED === "true") {
-        const row = (
-          await pool.query("SELECT status FROM episode_job WHERE singleton")
-        ).rows[0];
-        if (row && ["pending", "running"].includes(row.status)) {
-          await runEpisode(pool);
-        }
-      }
-      if (process.env.NEWTV_BROADCAST_ENABLED === "true") {
-        await runBroadcast(pool);
-      }
-      const status = (
-        await pool.query(
-          `SELECT
-            (SELECT status FROM episode_job WHERE singleton) AS episode_status,
-            EXISTS(SELECT 1 FROM settlement_jobs WHERE phase IN ('close','verify')) AS settlement_pending,
-            EXISTS(SELECT 1 FROM broadcast_deliveries WHERE status='pending' OR (status='failed' AND attempts<3)) AS broadcast_pending`,
-        )
-      ).rows[0];
-      const episodeDone =
-        process.env.AGENT_RUNTIME_ENABLED !== "true" ||
-        ["complete", "failed", "rejected"].includes(status?.episode_status);
-      const broadcastIdle =
-        process.env.NEWTV_BROADCAST_ENABLED !== "true" ||
-        !status?.broadcast_pending;
-      if (episodeDone && !status?.settlement_pending && broadcastIdle) {
-        if (process.env.NEWTV_BROADCAST_ENABLED !== "true") {
-          clearInterval(state.episodeTimer);
-          state.episodeTimer = undefined;
-        }
-      }
+      await runWorkerTick(pool);
     } catch {
-      console.warn("Episode worker unavailable");
+      console.warn("Autonomous worker tick unavailable");
     } finally {
       busy = false;
     }
   }
-  state.episodeTimer = setInterval(tick, 15000);
+  state.episodeTimer = setInterval(tick, tickMs);
   state.episodeTimer.unref();
   void tick();
 }

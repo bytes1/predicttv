@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { accountSchema, ticks } from "../../shared/contracts";
+import {
+  accountSchema,
+  agentPublicStatusSchema,
+  citizens,
+  ticks,
+  type AgentStatus,
+  type RuntimeState,
+} from "../../shared/contracts";
 import { joined, publicEvent, type Store } from "../store";
 import { transaction } from "./connection";
 import { issue, seeds } from "./setup";
@@ -31,7 +38,8 @@ export class NeonStore implements Store {
       AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='002_market')
       AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='003_episode')
       AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='004_settlement')
-      AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='005_broadcast')`,
+      AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='005_broadcast')
+      AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='006_autonomous')`,
       [seeds.map((s) => s.id)],
     );
     return (
@@ -80,6 +88,50 @@ export class NeonStore implements Store {
       ]);
       return account;
     });
+  }
+  async telemetry(): Promise<{
+    runtimeState: RuntimeState;
+    agentStatuses: AgentStatus[];
+  }> {
+    const job = (
+      await this.pool.query(
+        `SELECT paused,
+          (last_heartbeat_at IS NOT NULL AND last_heartbeat_at > clock_timestamp() - interval '45 seconds') AS alive
+         FROM episode_job WHERE singleton`,
+      )
+    ).rows[0];
+    const runtimeState: RuntimeState = job?.paused
+      ? "paused"
+      : job?.alive
+        ? "live"
+        : "offline";
+    const { rows } = await this.pool.query(
+      "SELECT role, enabled, public_status, last_action_at FROM agents",
+    );
+    const byRole = new Map<
+      string,
+      { enabled: boolean; public_status: string; last_action_at: Date | null }
+    >();
+    for (const r of rows) byRole.set(r.role, r);
+    const agentStatuses: AgentStatus[] = citizens.map((name) => {
+      if (name === "Sentinel") {
+        return { name, enabled: false, status: "inactive", lastActionAt: null };
+      }
+      const r = byRole.get(name);
+      const parsedStatus = agentPublicStatusSchema.safeParse(
+        r?.public_status ?? "idle",
+      );
+      return {
+        name,
+        enabled: Boolean(r?.enabled),
+        status: parsedStatus.success ? parsedStatus.data : "idle",
+        lastActionAt:
+          r?.last_action_at instanceof Date
+            ? r.last_action_at.toISOString()
+            : null,
+      };
+    });
+    return { runtimeState, agentStatuses };
   }
   recent(limit: number) {
     return transaction(

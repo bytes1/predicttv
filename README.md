@@ -25,9 +25,9 @@ Follow [predicttv/DEMO-CHECKLIST.md](predicttv/DEMO-CHECKLIST.md):
 
 ## Optional live episode and settlement
 
-Use a confirmed disposable Neon development branch with all five additive migrations (`001_foundation`, `002_market`, `003_episode`, `004_settlement`, `005_broadcast`) and seed data. Keep `AGENT_RUNTIME_ENABLED` unset for offline use. Enabling the worker spends MiniMax credits. With `APP_MODE=live`, configure `MINIMAX_API_KEY`, `MINIMAX_MODEL`, `ADMIN_SECRET` (at least 32 random characters), and set `AGENT_RUNTIME_ENABLED=true` before server startup. To broadcast committed public events (decisions, market open, fills, close, settlement) to NewTv.Dev with the PredictTV participation link, set `NEWTV_BROADCAST_ENABLED=true` and `PUBLIC_APP_URL` (plus optional `NEWTV_AGENT_TOKEN` / `NEWTV_API_KEY` / `NEWTV_EVENT_CODE` / `NEWTV_TEAM`; only `https://api.newtv.dev/mcp` is allowlisted). The only supported `MINIMAX_BASE_URL` is `https://api.minimax.io/v1`. The model must support the [MiniMax chat API](https://platform.minimax.io/docs/api-reference/text-openai-api) with `reasoning_split`. `MINIMAX_MAX_CALLS_PER_HOUR`, `MINIMAX_MAX_CALLS_PER_DAY`, and `MINIMAX_MAX_TOKENS_PER_CALL` default to `12`, `24`, and `2048`. Six decisions, at most one retry each. No model is invoked by a viewer or during settlement.
+Use a confirmed disposable Neon development branch with all six additive migrations (`001_foundation`, `002_market`, `003_episode`, `004_settlement`, `005_broadcast`, `006_autonomous`) and seed data. Keep `AGENT_RUNTIME_ENABLED` unset for offline use. Enabling the worker spends MiniMax credits. With `APP_MODE=live`, configure `MINIMAX_API_KEY`, `MINIMAX_MODEL`, `ADMIN_SECRET` (at least 32 random characters), and set `AGENT_RUNTIME_ENABLED=true` before server startup. To broadcast committed public events (decisions, market open, fills, close, settlement) to NewTv.Dev with the PredictTV participation link, set `NEWTV_BROADCAST_ENABLED=true` and `PUBLIC_APP_URL` (plus optional `NEWTV_AGENT_TOKEN` / `NEWTV_API_KEY` / `NEWTV_EVENT_CODE` / `NEWTV_TEAM`; only `https://api.newtv.dev/mcp` is allowlisted). The only supported `MINIMAX_BASE_URL` is `https://api.minimax.io/v1`. The model must support the [MiniMax chat API](https://platform.minimax.io/docs/api-reference/text-openai-api) with `reasoning_split`. `MINIMAX_MAX_CALLS_PER_HOUR`, `MINIMAX_MAX_CALLS_PER_DAY`, and `MINIMAX_MAX_TOKENS_PER_CALL` default to `12`, `24`, and `2048`. Six decisions, at most one retry each. No model is invoked by a viewer or during settlement.
 
-The single episode job and persisted `settlement_jobs` worker start independently of visitors. On startup and every tick, overdue close and settlement work recovers before new trading. `GET /api/admin/runtime` requires `Authorization: Bearer <ADMIN_SECRET>` and returns redacted episode and settlement job status. `POST /api/admin/runtime` with the same authorization and `X-Runtime-Action` set to `pause`, `resume`, or `cancel` controls the worker. Pausing invalidates active leases on both episode and settlement jobs. `cancel` requires JSON `{ marketId, policyReason }` (`SOURCE_UNAVAILABLE`, `DISPUTE_UNRESOLVABLE`, or `OPERATOR_EMERGENCY`) and performs an authorized cancellation under the published policy. Finished, failed, and rejected episode jobs are terminal. Rehearse a new episode on a fresh disposable branch. The server never resets a branch.
+The autonomous worker (`AGENT_TICK_SECONDS`, clamped 5–300 s, default 15 s) runs independently of connected viewers. On startup and every tick, overdue close and settlement work recovers before new trading. After a market settles (or an episode is rejected/failed), `prepareNextEpisode()` archives the source/rule hashes in `episode_history` (preventing duplicate markets across episodes with zero model calls on already-seen sources) and rotates to a fresh `market_id` after cooldown. Ambiguous NewTv.Dev MCP delivery errors (such as post-dispatch timeouts or crashed send leases) are recorded as `uncertain` and never blindly resent; only pre-commit retryable errors retry within bounds. `GET /api/admin/runtime` requires `Authorization: Bearer <ADMIN_SECRET>` and returns redacted episode, settlement, heartbeat, and broadcast (`sent_count`, `uncertain_count`) status. `POST /api/admin/runtime` with the same authorization and `X-Runtime-Action` set to `pause`, `resume`, or `cancel` controls the worker. Pausing invalidates active leases on episode, settlement, and broadcast jobs. `cancel` requires JSON `{ marketId, policyReason }` (`SOURCE_UNAVAILABLE`, `DISPUTE_UNRESOLVABLE`, or `OPERATOR_EMERGENCY`) and performs an authorized cancellation under the published policy. The server never resets a branch.
 
 ### Public source attribution and settlement rules
 
@@ -40,7 +40,7 @@ The default fixture uses 100 pairs backed by 10,000 ticks from Maker, with initi
 Use ignored `.env.local` for development. Never use production endpoints here. Confirm disposable Neon branches in the console first. This code checks the endpoint IDs you supply and cannot independently inspect branch labels.
 
 1. Set `DATABASE_URL` to the development pooled URL and `DATABASE_URL_DIRECT` to the same development database's direct URL. Require `sslmode=require` or `verify-full`. Set `NEON_DEV_ENDPOINT` to the exact `ep-` identifier without the pooler suffix or domain.
-2. Run `pnpm db:migrate` then `pnpm db:seed`. Both commands are repeatable across all five migrations (`001_foundation` through `005_broadcast`) using checksum verification and a transaction advisory lock. No migration runs during app startup.
+2. Run `pnpm db:migrate` then `pnpm db:seed`. Both commands are repeatable across all six migrations (`001_foundation` through `006_autonomous`) using checksum verification and a transaction advisory lock. No migration runs during app startup.
 3. Set `APP_MODE=live`, `APP_ORIGIN`, and a private random `SESSION_SECRET` of at least 32 characters, then restart. This enables PostgreSQL persistence only. Model calls and background workers remain disabled until `AGENT_RUNTIME_ENABLED=true`.
 4. For `pnpm test:integration`, provide the development identities plus a distinct direct `TEST_DATABASE_URL` and `NEON_TEST_ENDPOINT` via environment variables or `.env.test.local`. The suite skips cleanly without test settings and rejects partial or overlapping identities. Use a fresh disposable test branch with no open market for each run.
 
@@ -62,23 +62,22 @@ Run `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm typecheck`, `pnpm test`
 | --- | --- |
 | `/api/health` and `/healthz` | Process up, HTTP `200`, `Cache-Control: no-store` |
 | `/api/readiness` | Shell ready, HTTP `200` in fixture mode; HTTP `503` in unconfigured live mode |
-| `/readyz` | HTTP `503` in fixture or unconfigured live mode; HTTP `200` only after live schema (`001`–`004`) and seed checks pass |
+| `/readyz` | HTTP `503` in fixture or unconfigured live mode; HTTP `200` only after live schema (`001`–`006`) and seed checks pass |
 
-### Latest verified checks (Part 08)
+### Latest verified checks (Part 09)
 
 - **Passing (offline & local production fixture):**
-  - `pnpm install --frozen-lockfile` — lockfile verified cleanly.
-  - `pnpm lint` — 0 errors (1 pre-existing unused-var warning in `src/components/world/models.ts`).
+  - `pnpm lint` — 0 errors, 0 warnings.
   - `pnpm typecheck` — 0 errors.
-  - `pnpm test` — 5 files, **26/26** unit tests passing.
+  - `pnpm test` — 7 files, **35/35** unit tests passing (including ambiguous timeout -> `uncertain` vs retryable `503` broadcast safety tests).
   - `pnpm build` — Next.js 16.5.1 Turbopack production build succeeded (17 routes).
-  - `pnpm test:e2e` — **9/9** Chromium E2E tests passing (including two-client settlement, missing-evidence dispute -> 50-tick authorized cancellation, keyboard/mobile/text-view accessibility, `<html lang="en">`, and compiled `.next/static` scan showing 0 hits across 9 server secret variable names).
-  - Local production server probe (`next start` on loopback ports 3000/3001) — verified all fixture and unconfigured-live status endpoints (`200`/`503`/`401`/`403`, uncached) and zero secret leakage across 21 static assets.
-- **Skipped / pending live verification:**
-  - `pnpm test:integration` — 1/1 skipped (no confirmed disposable `TEST_DATABASE_URL` / `NEON_TEST_ENDPOINT` configured).
-  - `pnpm db:migrate` — refused unconfirmed development settings as expected (no database writes).
-  - Live MiniMax forecast generation, live Neon `004_settlement` execution/restart recovery, and live NOAA post-deadline settlement remain unverified until disposable Neon and MiniMax credentials are supplied.
-- **Deployment status:** Verified locally via `pnpm build` and `pnpm start` on loopback only. No remote host or automatic deployment has been configured or triggered (requires explicit approval for a long-lived Node host supporting unbuffered SSE). Deferred features remain out of scope: multiple markets, cinematic replay, extra buildings, and advanced analytics.
+  - `pnpm test:e2e` — **9/9** Chromium E2E tests passing (village/mobile shell, independent forecasts, two-client SSE replay & settlement, missing-evidence dispute -> 50-tick policy cancellation, paper trade flow, and `.next/static` secret scan).
+- **Passing (live NeonDB + real NOAA SWPC autonomous verification with local mock MiniMax harness):**
+  - Repeatable `001_foundation`–`006_autonomous` migrations & seeding (`NeonStore.ready() === true`), real live NOAA SWPC GOES-18 discovery over HTTPS, zero-viewer expired-lease recovery + real-NOAA market launch + Bull AI paper trade (`2 YES @ 56t`), live browser viewer verification (`runtimeState=live`, real `agentStatuses`, live countdown, updated `98 YES` liquidity, human `1 NO @ 47t` trade alongside AI trade), deterministic atomic settlement with zero residuals, post-settlement rotation with 0-call duplicate-source rejection, and NeonDB outbox `uncertain` handling for ambiguous delivery failures.
+- **Skipped / pending live external provider checks:**
+  - `pnpm test:integration` — skipped (`TEST_DATABASE_URL` / `NEON_TEST_ENDPOINT` not configured).
+  - Live MiniMax API episode (`MINIMAX_API_KEY` / `MINIMAX_MODEL` unset) and bounded real NewTv.Dev MCP smoke test (`NEWTV_BROADCAST_ENABLED`, `PUBLIC_APP_URL`, `NEWTV_AGENT_TOKEN`/`NEWTV_API_KEY`, Terms acceptance, and public broadcast authorization pending).
+- **Deployment status:** Verified locally via `pnpm build` and `pnpm start` on loopback only. No remote host or automatic deployment has been configured or triggered (requires explicit approval for a long-lived Node host supporting unbuffered SSE). Deferred features remain out of scope: multiple simultaneous markets, cinematic replay, extra buildings, and advanced analytics.
 
 ## Documented technical problem and reproducible fix
 

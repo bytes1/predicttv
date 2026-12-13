@@ -8,11 +8,14 @@ import {
 import { steps, decisionEvent } from "./agents/events";
 import { roles } from "./agents/episode";
 import {
+  agentPublicStatusSchema,
   citizens,
   eventSchema,
   worldSchema,
   type Account,
+  type AgentStatus,
   type PublicEvent,
+  type RuntimeState,
 } from "../shared/contracts";
 
 export interface Store {
@@ -24,6 +27,10 @@ export interface Store {
     expires: number,
   ): Promise<Account | undefined>;
   recent(limit: number): Promise<{ cursor: string; events: PublicEvent[] }>;
+  telemetry?(): Promise<{
+    runtimeState: RuntimeState;
+    agentStatuses: AgentStatus[];
+  }>;
   ready(): Promise<boolean>;
 }
 
@@ -89,13 +96,66 @@ export function publicEvent(row: PublicEvent) {
   return eventSchema.parse({ ...joined(row.id), occurredAt: row.occurredAt });
 }
 
+export function defaultAgentStatuses(
+  events: readonly PublicEvent[],
+): AgentStatus[] {
+  const lastByActor = new Map<string, PublicEvent>();
+  for (const ev of events) {
+    if (ev.actorPublicName) lastByActor.set(ev.actorPublicName, ev);
+    if (ev.type === "MARKET_OPENED" || ev.type === "TRADE_EXECUTED") {
+      lastByActor.set("Maker", ev);
+    }
+  }
+  return citizens.map((name) => {
+    if (name === "Sentinel") {
+      return { name, enabled: false, status: "inactive", lastActionAt: null };
+    }
+    const ev = lastByActor.get(name);
+    const derived =
+      !ev
+        ? "idle"
+        : ev.type === "NEWS_DISCOVERED"
+          ? "scanning"
+          : ev.type === "RESEARCH_DONE"
+            ? "researching"
+            : ev.type === "PROPOSAL_CREATED"
+              ? "proposing"
+              : ev.type === "REVIEWED"
+                ? "reviewing"
+                : ev.type === "FORECAST_RECORDED"
+                  ? "forecasted"
+                  : ev.type === "MARKET_OPENED" || ev.type === "TRADE_EXECUTED"
+                    ? "quoting"
+                    : ev.type === "RESOLUTION_PENDING"
+                      ? "verifying"
+                      : "narrating";
+    return {
+      name,
+      enabled: true,
+      status: agentPublicStatusSchema.parse(derived),
+      lastActionAt: ev?.occurredAt ?? null,
+    };
+  });
+}
+
 export async function snapshot(store: Store) {
   const { cursor, events } = await store.recent(20);
+  const safeEvents = events.map(publicEvent);
+  const meta = store.telemetry
+    ? await store.telemetry()
+    : {
+        runtimeState: (store.mode === "fixture"
+          ? "fixture"
+          : "offline") as RuntimeState,
+        agentStatuses: defaultAgentStatuses(safeEvents),
+      };
   return worldSchema.parse({
     mode: store.mode,
+    runtimeState: meta.runtimeState,
     citizens,
+    agentStatuses: meta.agentStatuses,
     cursor,
-    events: events.map(publicEvent),
+    events: safeEvents,
   });
 }
 
