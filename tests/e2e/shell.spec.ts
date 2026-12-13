@@ -19,6 +19,9 @@ test("compiled browser assets exclude server settings", () => {
       "TEST_DATABASE_URL",
       "NEON_DEV_ENDPOINT",
       "NEON_TEST_ENDPOINT",
+      "NEWTV_API_KEY",
+      "NEWTV_AGENT_TOKEN",
+      "NEWTV_MCP_URL",
     ]) {
       expect(bytes.includes(marker), entry.name).toBe(false);
     }

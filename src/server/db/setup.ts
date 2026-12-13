@@ -10,6 +10,7 @@ export async function migrate(pool: Pool) {
     "002_market",
     "003_episode",
     "004_settlement",
+    "005_broadcast",
   ])
     await applyMigration(pool, version);
 }

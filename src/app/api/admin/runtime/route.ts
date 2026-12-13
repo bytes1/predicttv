@@ -84,8 +84,20 @@ async function control(req: Request, write: boolean) {
            FROM settlement_jobs ORDER BY updated_at DESC LIMIT 1`,
         )
       ).rows[0];
+      const broadcast = (
+        await pool.query(
+          `SELECT status,watch_url,last_event_id::text AS last_event_id,updated_at,
+            (SELECT count(*)::int FROM broadcast_deliveries WHERE status='sent') AS sent_count,
+            (SELECT count(*)::int FROM broadcast_deliveries WHERE status IN ('pending','failed')) AS pending_count
+           FROM broadcast_sessions WHERE singleton`,
+        )
+      ).rows[0];
       return Response.json(
-        { ...episode, settlement: settlement ?? null },
+        {
+          ...episode,
+          settlement: settlement ?? null,
+          broadcast: broadcast ?? null,
+        },
         { headers: privateHeaders },
       );
     }
@@ -101,6 +113,12 @@ async function control(req: Request, write: boolean) {
       if (paused) {
         await pool.query(
           "UPDATE settlement_jobs SET lease_token=NULL,lease_until=NULL,updated_at=now() WHERE lease_token IS NOT NULL",
+        );
+        await pool.query(
+          "UPDATE broadcast_sessions SET lease_token=NULL,lease_until=NULL,updated_at=now() WHERE lease_token IS NOT NULL",
+        );
+        await pool.query(
+          "UPDATE broadcast_deliveries SET lease_token=NULL,lease_until=NULL,updated_at=now() WHERE lease_token IS NOT NULL",
         );
       }
       return Response.json(

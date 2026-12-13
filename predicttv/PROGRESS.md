@@ -7,14 +7,44 @@ The current Next.js application is in the workspace root by request. Run package
 | Part | Fresh build | Status |
 |---|---|---|
 | 01 | Next.js App Router and shadcn/ui init | Verified locally |
-| 02 | Neon, sessions and realtime replay | Implemented, fixture verified, live Neon pending |
-| 03 | Paper market | Fixture verified, Neon pending |
-| 04 | 3D village | Fixture verified |
-| 05 | MiniMax episode | Fixture verified, live worker pending |
-| 07 | Settlement | Fixture verified, live Neon settlement pending |
-| 08 | Rehearsal and evidence | Fixture demo verified, live Neon/MiniMax pending |
+| 02 | Neon, sessions and realtime replay | Live Neon verified |
+| 03 | Paper market | Live Neon concurrent trading verified |
+| 04 | 3D village | Verified (isometric town + agent communication) |
+| 05 | MiniMax episode | Fixture verified, live MiniMax credentials pending |
+| 07 | Settlement | Live Neon atomic settlement verified |
+| 08 | Rehearsal and evidence | Live Neon + MCP outbox verified, MiniMax/host pending |
 
 ## Fresh build log
+
+### Live NeonDB + NewTv.Dev MCP Broadcast Adapter · December 13, 2026 (UTC)
+
+- Implemented server-side NewTv.Dev MCP broadcasting adapter and transactional deduplication outbox:
+  - Added additive migration `src/server/db/migrations/005_broadcast.sql` (`broadcast_sessions` singleton with AES-256-GCM encrypted key storage + `broadcast_deliveries` unique outbox keyed by committed `events(id)` and `dedupe_key`).
+  - Registered `005_broadcast` in `src/server/db/setup.ts` and `src/server/db/store.ts` (`NeonStore.ready()`).
+  - Added `src/server/broadcast/newtv.ts` (strict HTTPS allowlisted `https://api.newtv.dev/mcp` JSON-RPC 2.0 Streamable HTTP client for `go_live`, `broadcast_step`, and `end_broadcast`; strict `participationUrlFor()` validation; `formatBroadcastStep()` projecting only allowlisted `publicEvent()` output for agent decisions, market creation, trades, and settlement events while skipping `VISITOR_JOINED` and including the PredictTV participation URL; defense-in-depth `assertSafePublicText()` secret scrubber; AES-256-GCM key encryption; `428` Terms-acceptance gate).
+  - Added `src/server/db/broadcast.ts` (`syncBroadcastOutbox()` + lease-fenced `runBroadcast()` performing all MCP HTTP calls outside database locks, guaranteeing at-most-once delivery with zero duplicate broadcasts across restarts, and ending the broadcast cleanly after final settlement).
+  - Integrated `runBroadcast()` into `src/server/agents/worker.ts` (keeping MiniMax `runEpisode()` strictly gated behind `AGENT_RUNTIME_ENABLED=true`), updated `src/instrumentation.ts` (`AGENT_RUNTIME_ENABLED`, `NEWTV_BROADCAST_ENABLED`, or `SETTLEMENT_WORKER_ENABLED`), surfaced redacted broadcast metrics and pause lease invalidation in `src/app/api/admin/runtime/route.ts`, and updated `predicttv/ENV.example`, `README.md`, `tests/unit/broadcast.test.ts`, and `tests/e2e/shell.spec.ts`.
+- **Verified live against the user's Neon PostgreSQL database (`DATABASE_URL` in `.env`, confirmed empty before migration; zero credentials printed):**
+  - Repeatable additive migrations `001_foundation` through `005_broadcast` (applied twice cleanly) and repeatable seeding of Treasury + 9 citizens (applied twice cleanly); `NeonStore.ready() === true`.
+  - Production `next start` with `APP_MODE=live`: `/readyz` returned HTTP `200 {"status":"ready","mode":"live"}`, `/api/readiness` returned HTTP `200`, unauthenticated `/api/admin/runtime` returned `403`, authenticated `/api/admin/runtime` returned redacted `broadcast.status === "idle"`.
+  - Two independent Chromium browser contexts created distinct persistent NeonDB accounts (`100000` ticks each, single `ISSUANCE` per account).
+  - Unauthorized/forged orders (missing CSRF -> `403`, malformed/forged `actor_id` -> `400`) rejected cleanly.
+  - Concurrent multi-browser trading race (Browser A 8 YES + simultaneous Browser A duplicate `Idempotency-Key` retry + Browser B 8 YES against 10 Maker YES) serialized cleanly to fills `[2, 8]`, identical replay receipt, zero oversell, and zero double spend.
+  - Full live server restart preserved both independent browser sessions, persisted balances, and holdings across page reload.
+  - Deterministic `closeMarket()` + atomic `settleMarket()` (YES equality) + duplicate settlement no-op passed with `balanced=true`, `vault_zero=true`, `shares_zero=true`, `offers_zero=true`, accurate winner payouts credited in NeonDB, and zero open markets remaining.
+  - Real NeonDB `broadcast_deliveries` + `broadcast_sessions` outbox verified against a local loopback MCP HTTP test double: `go_live` called once with participation URL, `6` committed market/trade/settlement steps delivered with participation URL, `VISITOR_JOINED` skipped, `end_broadcast` called once, and re-running `runBroadcast()` sent `0` duplicates.
+- **Offline & E2E checks:**
+  - `pnpm.cmd lint`: passed (0 errors, 0 warnings).
+  - `pnpm.cmd typecheck`: passed (0 errors).
+  - `pnpm.cmd test`: passed (7 files, 34/34 unit tests including 5 new `tests/unit/broadcast.test.ts` and 3 `tests/unit/director.test.ts` tests).
+  - `pnpm.cmd build`: passed (Next.js 16.5.1 Turbopack production build).
+  - `pnpm.cmd test:e2e`: passed (9/9 Chromium E2E tests including expanded `.next/static` scan covering `NEWTV_API_KEY`, `NEWTV_AGENT_TOKEN`, and `NEWTV_MCP_URL`).
+- **Configuration names needed in `.env.local` for full live online mode (never values):** `APP_MODE`, `APP_ORIGIN`, `PUBLIC_APP_URL`, `DATABASE_URL`, `DATABASE_URL_DIRECT`, `NEON_DEV_ENDPOINT`, `SESSION_SECRET`, `ADMIN_SECRET`, `AGENT_RUNTIME_ENABLED`, `SETTLEMENT_WORKER_ENABLED`, `MINIMAX_API_KEY`, `MINIMAX_MODEL`, `MINIMAX_BASE_URL`, `NEWTV_BROADCAST_ENABLED`, `NEWTV_MCP_URL`, `NEWTV_API_KEY`, `NEWTV_AGENT_TOKEN`, `NEWTV_EVENT_CODE`, `NEWTV_TEAM`.
+- **Blockers & next steps:**
+  1. `MINIMAX_API_KEY` and `MINIMAX_MODEL` are not yet set in `.env` — required before turning on `AGENT_RUNTIME_ENABLED=true` to run a live bounded MiniMax forecast episode (6 decisions, max 1 retry each).
+  2. Set `APP_MODE=live`, `APP_ORIGIN`, `PUBLIC_APP_URL`, `SESSION_SECRET` (≥32 random chars), `ADMIN_SECRET` (≥32 random chars), `DATABASE_URL_DIRECT`, and `NEON_DEV_ENDPOINT` in ignored `.env.local` to run `pnpm start` persistently against the migrated NeonDB.
+  3. Set `NEWTV_BROADCAST_ENABLED=true` (and optional `NEWTV_AGENT_TOKEN` / `NEWTV_API_KEY`, plus human Terms acceptance if NewTv returns `428`) to stream committed public events live to `https://api.newtv.dev/mcp` with the public PredictTV participation URL.
+  4. Deploy to an approved long-lived HTTPS Node.js host supporting unbuffered SSE so remote online viewers can join `PUBLIC_APP_URL` and trade paper credits. No automatic commit or deployment performed.
 
 ### Part 08 · December 13, 2026 (UTC)
 

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "../db/connection";
+import { runBroadcast } from "../db/broadcast";
 import { launch, PgExchange } from "../db/exchange";
 import { runSettlement } from "../db/settlement";
 import { seeds } from "../db/setup";
@@ -171,25 +172,36 @@ export function start(pool: Pool) {
     try {
       // Recover and close overdue markets before any new episode trading.
       await runSettlement(pool);
-      const row = (
-        await pool.query("SELECT status FROM episode_job WHERE singleton")
-      ).rows[0];
-      if (row && ["pending", "running"].includes(row.status)) {
-        await runEpisode(pool);
+      if (process.env.AGENT_RUNTIME_ENABLED === "true") {
+        const row = (
+          await pool.query("SELECT status FROM episode_job WHERE singleton")
+        ).rows[0];
+        if (row && ["pending", "running"].includes(row.status)) {
+          await runEpisode(pool);
+        }
+      }
+      if (process.env.NEWTV_BROADCAST_ENABLED === "true") {
+        await runBroadcast(pool);
       }
       const status = (
         await pool.query(
           `SELECT
             (SELECT status FROM episode_job WHERE singleton) AS episode_status,
-            EXISTS(SELECT 1 FROM settlement_jobs WHERE phase IN ('close','verify')) AS settlement_pending`,
+            EXISTS(SELECT 1 FROM settlement_jobs WHERE phase IN ('close','verify')) AS settlement_pending,
+            EXISTS(SELECT 1 FROM broadcast_deliveries WHERE status='pending' OR (status='failed' AND attempts<3)) AS broadcast_pending`,
         )
       ).rows[0];
-      if (
-        ["complete", "failed", "rejected"].includes(status?.episode_status) &&
-        !status?.settlement_pending
-      ) {
-        clearInterval(state.episodeTimer);
-        state.episodeTimer = undefined;
+      const episodeDone =
+        process.env.AGENT_RUNTIME_ENABLED !== "true" ||
+        ["complete", "failed", "rejected"].includes(status?.episode_status);
+      const broadcastIdle =
+        process.env.NEWTV_BROADCAST_ENABLED !== "true" ||
+        !status?.broadcast_pending;
+      if (episodeDone && !status?.settlement_pending && broadcastIdle) {
+        if (process.env.NEWTV_BROADCAST_ENABLED !== "true") {
+          clearInterval(state.episodeTimer);
+          state.episodeTimer = undefined;
+        }
       }
     } catch {
       console.warn("Episode worker unavailable");
