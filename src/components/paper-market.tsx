@@ -8,9 +8,100 @@ import {
   marketSchema,
   positionSchema,
   receiptSchema,
+  type EvidenceReason,
   type Market,
   type Position,
+  type Resolution,
 } from "@/shared/market";
+
+function formatCredits(ticksValue: string) {
+  const n = BigInt(ticksValue);
+  const whole = n / BigInt(100);
+  const frac = String(n % BigInt(100)).padStart(2, "0");
+  return whole.toLocaleString("en-US") + "." + frac;
+}
+
+const reasonCopy: Record<EvidenceReason, string> = {
+  OBSERVED_AT_OR_ABOVE: "Completed observation met or exceeded the threshold.",
+  OBSERVED_BELOW: "Completed observation stayed below the threshold.",
+  MISSING_DATA: "Official observation data was missing at the rule timestamp.",
+  STALE_EVIDENCE: "Feed data was stale or retrieved before window completion.",
+  CONTRADICTORY_EVIDENCE:
+    "Official feeds conflicted on satellite, timestamp, or flux value.",
+  RULE_MISMATCH: "Immutable rule revalidation failed.",
+  AUTHORIZED_CANCELLATION: "Authorized operator cancellation under published policy.",
+};
+
+function SettlementSummary({
+  market,
+  resolution,
+}: {
+  market: NonNullable<Market>;
+  resolution: Resolution | null;
+}) {
+  if (market.state === "OPEN") return null;
+  if (!resolution) {
+    return (
+      <section className="settlement" aria-label="Settlement status">
+        <span className="settlement-badge" data-verified="false">
+          {market.fixture
+            ? "SIMULATED TEST RESULT — NOT A VERIFIED OBSERVATION"
+            : "AWAITING COMPLETED OBSERVATION"}
+        </span>
+        <strong>Market closed · Remaining offers cancelled</strong>
+        <div>
+          Orders stopped at {market.closeAt}. Oracle verifies the completed
+          observation after the one-minute window closes.
+        </div>
+      </section>
+    );
+  }
+  const ev = resolution.evidence;
+  const badge = ev.verified
+    ? "VERIFIED OBSERVATION · NOAA SWPC"
+    : ev.testResult
+      ? "SIMULATED TEST RESULT — NOT A VERIFIED OBSERVATION"
+      : resolution.verifierType === "POLICY_CANCELLATION"
+        ? "AUTHORIZED POLICY CANCELLATION"
+        : "UNVERIFIED · OBSERVATION DISPUTED";
+  const headline =
+    resolution.outcome === "YES" || resolution.outcome === "NO"
+      ? "Resolved " + resolution.outcome + " · 100 ticks per winning share"
+      : resolution.outcome === "CANCELLED"
+        ? "Cancelled · 50 ticks per YES and NO share"
+        : "Disputed · No automatic settlement";
+  return (
+    <section className="settlement" aria-label="Settlement outcome">
+      <span className="settlement-badge" data-verified={String(ev.verified)}>
+        {badge}
+      </span>
+      <strong>{headline}</strong>
+      <div>{reasonCopy[ev.reason]}</div>
+      {ev.observedValue !== null && (
+        <div>
+          Observed · {ev.observedValue} {ev.unit}
+          {ev.observedRaw && ev.observedRaw !== String(ev.observedValue)
+            ? " (exact " + ev.observedRaw + " " + ev.unit + ")"
+            : ""}{" "}
+          vs {ev.comparison} {ev.threshold} {ev.unit}
+        </div>
+      )}
+      <div>
+        Observation · {ev.observationTime}
+        {ev.satellite ? " · GOES " + ev.satellite : ""}
+      </div>
+      <div>Verified · {resolution.verifiedAt} · Rule {resolution.ruleHash.slice(0, 12)}</div>
+      {ev.policyReason && <div>Policy · {ev.policyReason}</div>}
+      {ev.sourceUrl ? (
+        <a href={ev.sourceUrl} target="_blank" rel="noopener noreferrer">
+          Official NOAA observation history ↗
+        </a>
+      ) : (
+        <small>Fixture simulation evidence only — not live NOAA data.</small>
+      )}
+    </section>
+  );
+}
 
 function Forecasts({ episode: e, id }: { episode: Episode; id: string }) {
   const href = e.source.url ?? "/api/markets/" + id;
@@ -65,12 +156,16 @@ function Forecasts({ episode: e, id }: { episode: Episode; id: string }) {
           Observation · {e.rule.observationTime} · one minute. Dispute missing
           evidence.
         </div>
+        <div>
+          Cancellation policy · Authorized cancellation pays 50 ticks per YES
+          and NO share when evidence cannot be verified.
+        </div>
         {e.rule.url ? (
           <a href={e.rule.url} target="_blank" rel="noopener noreferrer">
             NOAA observation history ↗
           </a>
         ) : (
-          "Simulated only. No live settlement."
+          "Simulated fixture rule — test results are labeled as simulations."
         )}
       </details>
     </section>
@@ -107,7 +202,14 @@ export function PaperMarket({
       if (m?.open)
         timer = setTimeout(
           () => {
-            if (active) setMarket({ ...m, open: false, YES: null, NO: null });
+            if (active)
+              setMarket({
+                ...m,
+                state: "CLOSED",
+                open: false,
+                YES: null,
+                NO: null,
+              });
           },
           Math.min(2147483647, Math.max(0, Date.parse(m.closeAt) - Date.now())),
         );
@@ -126,14 +228,31 @@ export function PaperMarket({
   }, [cursor, ready, revision]);
   if (market === undefined) return <p>Loading market…</p>;
   if (!market) return <p>Market unavailable.</p>;
+  const redemption = position?.redemption ?? null;
   const holdings = position ? (
-    <div>
-      Shares · YES {position.YES} / NO {position.NO}
+    <div className="holdings">
+      <div>
+        Shares · YES {position.YES} / NO {position.NO}
+      </div>
+      {redemption && (
+        <div className="payout">
+          <strong>
+            Private payout · {formatCredits(redemption.payoutTicks)} credits (
+            {redemption.payoutTicks} ticks)
+          </strong>
+          <small>
+            Settled {redemption.outcome} · Burned YES {redemption.yesBurned} /
+            NO {redemption.noBurned} · Cost {formatCredits(redemption.costTicks)}{" "}
+            credits
+          </small>
+        </div>
+      )}
     </div>
   ) : null;
   if (portfolio) return holdings;
   const valid =
     ready &&
+    market.open &&
     !!market[side] &&
     Number.isInteger(+cap) &&
     +cap > 0 &&
@@ -210,11 +329,12 @@ export function PaperMarket({
         {market.fixture ? "DEMO FIXTURES — NOT LIVE" : "Paper market"}
       </strong>
       <h3>{market.question}</h3>
+      <SettlementSummary market={market} resolution={market.resolution} />
       {market.episode && <Forecasts episode={market.episode} id={market.id} />}
       <small>
         {market.open
           ? "Closes " + market.closeAt.replace("T", " ").slice(0, 19) + " UTC"
-          : "Closed"}{" "}
+          : market.state}{" "}
         · 100 ticks = 1 credit
       </small>
       {(["YES", "NO"] as const).map((s) => (
@@ -237,7 +357,7 @@ export function PaperMarket({
       <label>
         Shares
         <input
-          disabled={busy}
+          disabled={busy || !market.open}
           type="number"
           min="1"
           max="1000"
@@ -248,7 +368,7 @@ export function PaperMarket({
       <label>
         Cap in ticks
         <input
-          disabled={busy}
+          disabled={busy || !market.open}
           type="number"
           min="1"
           max="99"
@@ -260,9 +380,11 @@ export function PaperMarket({
       <span>
         {valid
           ? "Maximum cost: " + +qty * +cap + " ticks"
-          : !ready
-            ? "Waiting for account and connection."
-            : "Choose an available ask and enter a cap."}
+          : !market.open
+            ? "Trading is closed for this market."
+            : !ready
+              ? "Waiting for account and connection."
+              : "Choose an available ask and enter a cap."}
       </span>
       <Button disabled={!valid || busy} type="submit">
         Place paper order

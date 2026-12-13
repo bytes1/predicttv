@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { DemoExchange, marketEvent } from "./exchange";
-import {steps,decisionEvent} from "./agents/events";
-import {roles} from "./agents/episode";
+import {
+  ALLOWED_RESOLVED_DESCRIPTIONS,
+  DemoExchange,
+  marketEvent,
+  settlementEvent,
+} from "./exchange";
+import { steps, decisionEvent } from "./agents/events";
+import { roles } from "./agents/episode";
 import {
   citizens,
   eventSchema,
@@ -37,10 +42,48 @@ export function joined(id: string): PublicEvent {
 
 // Reconstruct public events without database text.
 export function publicEvent(row: PublicEvent) {
-  const role=roles.find(r=>steps[r][0]===row.type&&steps[r][1]===row.actorPublicName);
-  if(role&&row.version===1&&row.marketRef)return eventSchema.parse({...decisionEvent(role,row.id,row.marketRef),occurredAt:row.occurredAt});
-  if (row.version===1 && row.marketRef && (row.type==="MARKET_OPENED" || row.type==="TRADE_EXECUTED"))
-    return eventSchema.parse({...marketEvent(row.id,row.marketRef,row.type),occurredAt:row.occurredAt});
+  const role = roles.find(
+    (r) => steps[r][0] === row.type && steps[r][1] === row.actorPublicName,
+  );
+  if (role && row.version === 1 && row.marketRef)
+    return eventSchema.parse({
+      ...decisionEvent(role, row.id, row.marketRef),
+      occurredAt: row.occurredAt,
+    });
+  if (
+    row.version === 1 &&
+    row.marketRef &&
+    (row.type === "MARKET_OPENED" || row.type === "TRADE_EXECUTED")
+  )
+    return eventSchema.parse({
+      ...marketEvent(row.id, row.marketRef, row.type),
+      occurredAt: row.occurredAt,
+    });
+  if (
+    row.version === 1 &&
+    row.marketRef &&
+    (row.type === "MARKET_CLOSED" || row.type === "RESOLUTION_PENDING")
+  )
+    return eventSchema.parse({
+      ...settlementEvent(row.id, row.marketRef, row.type),
+      occurredAt: row.occurredAt,
+    });
+  if (
+    row.version === 1 &&
+    row.marketRef &&
+    row.type === "MARKET_RESOLVED" &&
+    ALLOWED_RESOLVED_DESCRIPTIONS.has(row.description)
+  )
+    return eventSchema.parse({
+      version: 1,
+      id: row.id,
+      type: "MARKET_RESOLVED",
+      marketRef: row.marketRef,
+      actorPublicName: "Oracle",
+      targetBuilding: "observatory",
+      occurredAt: row.occurredAt,
+      description: row.description,
+    });
   if (row.type !== "VISITOR_JOINED" || row.version !== 1)
     throw Error("Unexpected event");
   return eventSchema.parse({ ...joined(row.id), occurredAt: row.occurredAt });
@@ -57,12 +100,22 @@ export async function snapshot(store: Store) {
 }
 
 export class Fixture implements Store {
-  private accounts=new Map<string,Account>();
-  launchDemo(){
-    return new DemoExchange(this.accounts,(market,type)=>{
-      if(type==="MARKET_OPENED")for(const role of roles)this.events.push(decisionEvent(role,String(++this.cursor),market));
-      this.events.push(marketEvent(String(++this.cursor),market,type));
-      if(this.events.length>100) this.events.shift();
+  private accounts = new Map<string, Account>();
+  launchDemo() {
+    return new DemoExchange(this.accounts, (market, type, detail) => {
+      if (type === "MARKET_OPENED") {
+        for (const role of roles) {
+          this.events.push(decisionEvent(role, String(++this.cursor), market));
+        }
+        this.events.push(marketEvent(String(++this.cursor), market, type));
+      } else if (type === "TRADE_EXECUTED") {
+        this.events.push(marketEvent(String(++this.cursor), market, type));
+      } else {
+        this.events.push(
+          settlementEvent(String(++this.cursor), market, type, detail),
+        );
+      }
+      while (this.events.length > 100) this.events.shift();
     });
   }
   readonly mode = "fixture";
@@ -90,7 +143,7 @@ export class Fixture implements Store {
       reservedTicks: "0",
     };
     this.sessions.set(hash, { account, expires });
-    this.accounts.set(account.participantId,account);
+    this.accounts.set(account.participantId, account);
     this.signups.set(signup, hash);
     this.events.push(joined(String(++this.cursor)));
     if (this.events.length > 100) this.events.shift();

@@ -25,7 +25,9 @@ const routes: Partial<Record<PublicEvent["type"], number>> = {
   REVIEWED: 1,
   MARKET_OPENED: 5,
   TRADE_EXECUTED: 5,
-  MARKET_RESOLVED: 7,
+  MARKET_CLOSED: 5,
+  RESOLUTION_PENDING: 6,
+  MARKET_RESOLVED: 6,
 };
 const destinations = [
   [-5, 0.24],
@@ -107,9 +109,10 @@ function Scene({
     () => [island(), ...sites.map((_, i) => house(i))],
     [],
   );
-  const { camera, size, invalidate } = useThree();
+  const { get, size, invalidate } = useThree();
   const zoom = Math.min(size.width / 22.5, size.height / 17.9);
   useFrame(() => {
+    const camera = get().camera;
     sites.forEach(({ x, z }, i) => {
       const label = labels.current[i];
       if (!label) return;
@@ -121,7 +124,7 @@ function Scene({
     });
   });
   useEffect(() => {
-    const c = camera as OrthographicCamera;
+    const c = get().camera as OrthographicCamera;
     if (!command.action) {
       c.position.set(0, 18, 22);
       c.lookAt(0, 0, 0);
@@ -135,7 +138,7 @@ function Scene({
       : zoom;
     c.updateProjectionMatrix();
     invalidate();
-  }, [camera, command, zoom, invalidate]);
+  }, [get, command, zoom, invalidate]);
   return (
     <>
       <hemisphereLight intensity={1.65} color="#fff4e7" groundColor="#b5a0cd" />

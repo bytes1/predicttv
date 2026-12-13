@@ -3,7 +3,10 @@ import type { Pool, PoolClient } from "pg";
 import {
   launchSchema,
   buySchema,
+  marketStateSchema,
   receiptSchema,
+  redemptionSchema,
+  resolutionSchema,
   type Buy,
   type Launch,
   type Position,
@@ -127,45 +130,107 @@ export async function launch(pool: Pool, input: Launch, authorize?:(c:PoolClient
         ],
       );
     }
+    await c.query(
+      "INSERT INTO settlement_jobs(market_id,dedupe_key,phase,run_after) VALUES($1,$2,'close',$3)",
+      [spec.id, "settle:" + spec.id, spec.closeAt],
+    );
     await append(c, spec.id, "MARKET_OPENED");
   });
 }
 
 export class PgExchange implements Exchange {
   constructor(private pool: Pool) {}
-  async market() {
-    const { rows } = await this.pool
-      .query(`SELECT m.spec,o.outcome,o.remaining_qty,o.limit_tick FROM markets m
-      LEFT JOIN orders o ON o.market_id=m.id AND o.side='SELL' AND o.participant_id=m.maker AND o.status IN ('OPEN','PARTIAL')
-      WHERE m.state='OPEN'`);
-    if (!rows.length) return null;
-    const spec = launchSchema.parse(rows[0].spec);
+  async market(id?: string) {
+    const header = id
+      ? await this.pool.query(
+          "SELECT id,maker,spec,state FROM markets WHERE id=$1",
+          [id],
+        )
+      : await this.pool.query(
+          `SELECT id,maker,spec,state FROM markets
+           ORDER BY (state='OPEN') DESC, close_at DESC LIMIT 1`,
+        );
+    if (!header.rows.length) return null;
+    const m = header.rows[0];
+    const spec = launchSchema.parse(m.spec);
+    const state = marketStateSchema.parse(m.state);
     const left = { YES: 0, NO: 0 };
-    for (const r of rows)
-      if (r.outcome) {
+    if (state === "OPEN") {
+      const offers = await this.pool.query(
+        `SELECT outcome,remaining_qty,limit_tick FROM orders
+         WHERE market_id=$1 AND side='SELL' AND participant_id=$2 AND status IN ('OPEN','PARTIAL')`,
+        [m.id, m.maker],
+      );
+      for (const r of offers.rows) {
         if (r.limit_tick !== (r.outcome === "YES" ? spec.yes : spec.no))
           throw Error("Offer mismatch");
-        left[r.outcome as keyof Position] = r.remaining_qty;
+        left[r.outcome as "YES" | "NO"] = r.remaining_qty;
       }
-    return quote(spec, left, Date.now());
+    }
+    const resRow = (
+      await this.pool.query(
+        `SELECT outcome,evidence_json,verified_at,rule_hash,verifier_type
+         FROM resolutions WHERE market_id=$1 ORDER BY id DESC LIMIT 1`,
+        [m.id],
+      )
+    ).rows[0];
+    const resolution = resRow
+      ? resolutionSchema.parse({
+          outcome: resRow.outcome,
+          verifierType: resRow.verifier_type,
+          verifiedAt:
+            resRow.verified_at instanceof Date
+              ? resRow.verified_at.toISOString()
+              : String(resRow.verified_at),
+          ruleHash: resRow.rule_hash,
+          evidence: resRow.evidence_json,
+        })
+      : null;
+    return quote(spec, left, Date.now(), state, resolution);
   }
-  async position(actor: string, id: string) {
+  async position(actor: string, id: string): Promise<Position> {
     const { rows } = await this.pool.query(
       "SELECT outcome,available_qty FROM positions WHERE market_id=$1 AND participant_id=$2",
       [id, actor],
     );
-    const result = { YES: 0, NO: 0 };
-    for (const r of rows) result[r.outcome as keyof Position] = r.available_qty;
+    const result: Position = { YES: 0, NO: 0, redemption: null };
+    for (const r of rows) result[r.outcome as "YES" | "NO"] = r.available_qty;
+    const redRow = (
+      await this.pool.query(
+        `SELECT outcome,payout_ticks::text AS "payoutTicks",yes_burned AS "yesBurned",
+         no_burned AS "noBurned",cost_ticks::text AS "costTicks",settled_at AS "settledAt"
+         FROM redemptions WHERE market_id=$1 AND participant_id=$2`,
+        [id, actor],
+      )
+    ).rows[0];
+    if (redRow) {
+      result.redemption = redemptionSchema.parse({
+        outcome: redRow.outcome,
+        payoutTicks: redRow.payoutTicks,
+        yesBurned: redRow.yesBurned,
+        noBurned: redRow.noBurned,
+        costTicks: redRow.costTicks,
+        settledAt:
+          redRow.settledAt instanceof Date
+            ? redRow.settledAt.toISOString()
+            : String(redRow.settledAt),
+      });
+    }
     return result;
   }
-  buy(actor: string, key: string, input: Buy, authorize?:(c:PoolClient)=>Promise<void>) {
+  buy(
+    actor: string,
+    key: string,
+    input: Buy,
+    authorize?: (c: PoolClient) => Promise<void>,
+  ) {
     const b = buySchema.parse(input),
       hash = fingerprint(b);
     return transaction(this.pool, async (c) => {
       await authorize?.(c);
       const m = (
         await c.query(
-          "SELECT maker,spec,state FROM markets WHERE id=$1 FOR UPDATE",
+          "SELECT maker,spec,state,(clock_timestamp()>=close_at) AS expired FROM markets WHERE id=$1 FOR UPDATE",
           [b.marketId],
         )
       ).rows[0];
@@ -180,7 +245,7 @@ export class PgExchange implements Exchange {
           { hash: old.payload_hash, result: receiptSchema.parse(old.result) },
           hash,
         );
-      if (!m || m.state !== "OPEN") throw new Rejected("CLOSED");
+      if (!m || m.state !== "OPEN" || m.expired) throw new Rejected("CLOSED");
       if (actor === m.maker) throw new Rejected("SELF_TRADE");
       const ids = [actor, m.maker];
       const accounts = await c.query(

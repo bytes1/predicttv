@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { z } from "zod";
 import {
   accountSchema,
@@ -60,6 +60,10 @@ export function useVillage() {
   const [status, setStatus] = useState("Connecting");
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const lastResolved = useRef<string | undefined>(undefined);
+  const resolvedId = world?.events
+    .filter((e) => e.type === "MARKET_RESOLVED")
+    .at(-1)?.id;
   useEffect(() => {
     let closed = false;
     const request = (pending ??= enter().finally(() => {
@@ -77,6 +81,19 @@ export function useVillage() {
       closed = true;
     };
   }, [retry]);
+  useEffect(() => {
+    if (!resolvedId || resolvedId === lastResolved.current) return;
+    lastResolved.current = resolvedId;
+    let closed = false;
+    void get("me", accountSchema)
+      .then((value) => {
+        if (!closed) setAccount(value);
+      })
+      .catch(() => {});
+    return () => {
+      closed = true;
+    };
+  }, [resolvedId]);
 
   useEffect(() => {
     let closed = false,

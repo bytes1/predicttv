@@ -56,7 +56,7 @@ export async function marketApi(
     }
     if (action !== "list" && !z.uuid().safeParse(id).success)
       return failure(400, "INVALID_MARKET");
-    const m = await exchange.market();
+    const m = await exchange.market(action === "list" ? undefined : id);
     if (action === "list") return send(m ? [m] : []);
     if (!m || id !== m.id) return failure(404, "UNKNOWN_MARKET");
     if (action === "positions") {

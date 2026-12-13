@@ -11,10 +11,29 @@ The current Next.js application is in the workspace root by request. Run package
 | 03 | Paper market | Fixture verified, Neon pending |
 | 04 | 3D village | Fixture verified |
 | 05 | MiniMax episode | Fixture verified, live worker pending |
-| 07 | Settlement | Pending |
+| 07 | Settlement | Fixture verified, live Neon settlement pending |
 | 08 | Rehearsal and evidence | Pending |
 
 ## Fresh build log
+
+### Part 07 · December 13, 2026
+
+- Implemented deterministic settlement and close-job recovery across `src/shared/market.ts`, `src/server/settlement/decimal.ts`, `src/server/settlement/verify.ts`, `src/server/db/migrations/004_settlement.sql`, `src/server/db/settlement.ts`, `src/server/db/exchange.ts`, `src/server/db/setup.ts`, `src/server/db/store.ts`, `src/server/exchange.ts`, `src/server/store.ts`, `src/server/market-api.ts`, `src/server/agents/worker.ts`, `src/app/api/admin/runtime/route.ts`, `src/lib/village.ts`, `src/components/paper-market.tsx`, `src/components/world/village.tsx`, `src/components/world/world.css`, `README.md`, `tests/unit/settlement.test.ts`, `tests/integration/neon.test.ts`, `tests/e2e/settlement.spec.ts`, and `tests/e2e/trade.spec.ts`.
+- Added additive migration `004_settlement.sql` (markets `outcome`/`closed_at`/`settled_at`/state check, append-only `resolutions` with partial unique indexes enforcing at most one final resolution and one dispute per market, append-only `redemptions`, and `settlement_jobs` with backfill for open/closed markets). `launch()` persists the close job atomically; the worker recovers overdue close/verify work on startup and each tick before new trading.
+- Enforced server-deadline order cutoff (`clock_timestamp() >= close_at`), atomic offer cancellation and reserve release, out-of-lock observation fetching, immutable rule/`ruleHash` revalidation, exact `BigInt` decimal conversion with half-up integer `nW/m²` rounding and `>=` inclusivity, `DISPUTED` on missing/stale/contradictory/invalid-rule evidence (never model-selected), 100/0 tick payout on YES/NO, 50 ticks/share only on `ADMIN_SECRET`-authenticated policy cancellation, atomic burn of shares/vault/supplies, strict allowlisted public event projection, and clear UI separation between verified live observations and simulated test results.
+- Executed checks (Windows PowerShell used `pnpm.cmd` due to PS execution policy; `pnpm.cmd build` and final `pnpm.cmd test:e2e` ran outside the sandbox because Turbopack NTFS junctions and Playwright server teardown require native Windows permissions):
+  - `pnpm.cmd lint`: passed (0 errors; 1 pre-existing unused-var warning in untouched `src/components/world/models.ts`). Fixed a pre-existing `react-hooks/immutability` lint error in `src/components/world/village.tsx`.
+  - `pnpm.cmd typecheck`: passed (0 errors).
+  - `pnpm.cmd test`: passed (5 files, 26/26 unit tests — including 9 new Part 07 tests covering YES, NO, exact equality and IEEE-754 decimal half-up boundary `5.025e-7`, authorized policy cancellation, missing/stale/contradictory/rule-mismatch disputes, simultaneous close and buy, duplicate settlement, restart recovery of persisted close jobs, out-of-lock worker verification with zero model calls, and strict public event projection).
+  - `pnpm.cmd build`: passed (Next.js 16.5.1 Turbopack production build).
+  - `pnpm.cmd test:e2e`: passed (8/8 Chromium E2E tests, 36.9s). Verified two isolated clients seeing identical public `MARKET_CLOSED`/`RESOLUTION_PENDING`/`MARKET_RESOLVED` events and `SIMULATED TEST RESULT — NOT A VERIFIED OBSERVATION` equality outcome, distinct private Portfolio balances (`1,000.88` winner vs `999.53` loser) and private payouts (`2.00` vs `0.00` credits), zero private data in `/api/world` and `/api/markets`, and unauthorized admin rejection (`403`). Fixed `tests/e2e/trade.spec.ts` strict-mode selector (`.first()`) so all E2E specs pass together in one run. Reviewed public spectator screenshot `test-results/settlement.png` (3D village with Oracle highlight and public Markets evidence, no private data).
+  - `pnpm.cmd test:integration`: skipped (1/1 skipped — no disposable `TEST_DATABASE_URL` / `NEON_TEST_ENDPOINT` configured).
+  - `pnpm.cmd db:migrate`: refused unconfirmed development settings as expected (no database writes).
+- Configuration names (no new env names added; never values) — `APP_MODE`, `APP_ORIGIN`, `SESSION_SECRET`, `ADMIN_SECRET`, `DATABASE_URL`, `DATABASE_URL_DIRECT`, `NEON_DEV_ENDPOINT`, `TEST_DATABASE_URL`, `NEON_TEST_ENDPOINT`, `AGENT_RUNTIME_ENABLED`, `MINIMAX_API_KEY`, `MINIMAX_MODEL`, `MINIMAX_BASE_URL`, `MINIMAX_MAX_CALLS_PER_HOUR`, `MINIMAX_MAX_CALLS_PER_DAY`, `MINIMAX_MAX_TOKENS_PER_CALL`.
+- Blockers / unverified live checks: live Neon migration `004_settlement`, live PostgreSQL concurrent close/buy and restart recovery (`pnpm test:integration` on a confirmed disposable test branch), live NOAA SWPC post-deadline observation settlement, and live authorized policy cancellation remain unverified until disposable Neon credentials are provided. No database writes, live model calls, deployment, or git commit performed.
+- Next-stage handoff: Part 08 rehearsal and evidence (`predicttv/parts/08.md` and `DEMO-CHECKLIST.md`).
+
+Suggested commit — `feat: verify an observation and settle the episode exactly once`
 
 ### Part 05 · December 13, 2026
 

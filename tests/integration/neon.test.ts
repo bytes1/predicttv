@@ -5,11 +5,18 @@ import { guarded, poolFor, transaction } from "../../src/server/db/connection";
 import { migrate, seed } from "../../src/server/db/setup";
 import { NeonStore } from "../../src/server/db/store";
 import { launch, PgExchange } from "../../src/server/db/exchange";
+import {
+  cancelMarket,
+  closeMarket,
+  settleMarket,
+} from "../../src/server/db/settlement";
+import { demo } from "../../src/server/agents/episode";
+import { evaluateFixtureObservation } from "../../src/server/settlement/verify";
 import { snapshot } from "../../src/server/store";
 
 loadEnvConfig(process.cwd());
 test.skipIf(!process.env.TEST_DATABASE_URL && !process.env.NEON_TEST_ENDPOINT)(
-  "isolated Neon migration, seed, projection, restart, concurrent append and lease",
+  "isolated Neon migration, seed, projection, restart, concurrent append, settlement and lease",
   async () => {
     const endpoint = guarded("test");
     const pool = poolFor(endpoint);
@@ -41,15 +48,8 @@ test.skipIf(!process.env.TEST_DATABASE_URL && !process.env.NEON_TEST_ENDPOINT)(
       );
       expect(grant.rows[0].n).toBe(1);
       const marketId = randomUUID();
-      await launch(pool, {
-        id: marketId,
-        fixture: true,
-        question: "Test fixture only",
-        yes: 56,
-        no: 47,
-        pairs: 10,
-        closeAt: new Date(Date.now() + 60000).toISOString(),
-      });
+      const spec = { ...demo(marketId), pairs: 10 };
+      await launch(pool, spec);
       const exchange = new PgExchange(pool);
       const fills = await Promise.all(
         [a!, other!].map((user) =>
@@ -64,7 +64,7 @@ test.skipIf(!process.env.TEST_DATABASE_URL && !process.env.NEON_TEST_ENDPOINT)(
         ),
       );
       expect(fills.map((r) => r.filled).sort()).toEqual([2, 8]);
-      expect((await exchange.market())?.YES).toBeNull();
+      expect((await exchange.market(marketId))?.YES).toBeNull();
       const audit = await pool.query(
         `SELECT
         (SELECT sum(available_ticks+reserved_ticks) FROM accounts)+(SELECT sum(collateral_ticks) FROM market_vaults)
@@ -73,6 +73,67 @@ test.skipIf(!process.env.TEST_DATABASE_URL && !process.env.NEON_TEST_ENDPOINT)(
         [marketId],
       );
       expect(audit.rows[0]).toEqual({ balanced: true, covered: true });
+
+      // Simultaneous close and post-close buy rejection.
+      const [closeOut, lateBuy] = await Promise.allSettled([
+        closeMarket(pool, marketId, { force: true }),
+        exchange.buy(a!.participantId, randomUUID(), {
+          marketId,
+          side: "BUY",
+          outcome: "NO",
+          quantity: 1,
+          tif: "IOC",
+          limitTick: 50,
+        }),
+      ]);
+      expect(closeOut.status).toBe("fulfilled");
+      expect(["fulfilled", "rejected"]).toContain(lateBuy.status);
+      await expect(
+        exchange.buy(other!.participantId, randomUUID(), {
+          marketId,
+          side: "BUY",
+          outcome: "NO",
+          quantity: 1,
+          tif: "IOC",
+          limitTick: 50,
+        }),
+      ).rejects.toThrow("CLOSED");
+
+      // Atomic YES settlement + duplicate settlement idempotency.
+      const res = evaluateFixtureObservation(spec, { observedFlux: "5.2e-7" });
+      await settleMarket(pool, marketId, res);
+      await settleMarket(pool, marketId, res);
+      const postAudit = await pool.query(
+        `SELECT
+        (SELECT sum(available_ticks+reserved_ticks) FROM accounts)+(SELECT sum(collateral_ticks) FROM market_vaults)
+        =(SELECT sum(available_delta) FROM credit_journal WHERE reason='ISSUANCE') AS balanced,
+        (SELECT collateral_ticks=0 AND yes_supply=0 AND no_supply=0 FROM market_vaults WHERE market_id=$1) AS vault_zero,
+        (SELECT coalesce(sum(available_qty+reserved_qty),0)=0 FROM positions WHERE market_id=$1) AS shares_zero,
+        (SELECT count(*)::int FROM orders WHERE market_id=$1 AND remaining_qty>0)=0 AS offers_zero`,
+        [marketId],
+      );
+      expect(postAudit.rows[0]).toEqual({
+        balanced: true,
+        vault_zero: true,
+        shares_zero: true,
+        offers_zero: true,
+      });
+
+      // Authorized cancellation on a second market pays 50 ticks/share and leaves zero residuals.
+      const cancelId = randomUUID();
+      await launch(pool, { ...demo(cancelId), pairs: 4 });
+      await exchange.buy(a!.participantId, randomUUID(), {
+        marketId: cancelId,
+        side: "BUY",
+        outcome: "NO",
+        quantity: 2,
+        tif: "IOC",
+        limitTick: 50,
+      });
+      const cancelled = await cancelMarket(pool, cancelId, "OPERATOR_EMERGENCY");
+      expect(cancelled.outcome).toBe("CANCELLED");
+      expect((await exchange.position(a!.participantId, cancelId)).redemption?.payoutTicks).toBe("100");
+
       const claim = () =>
         transaction(
           pool,

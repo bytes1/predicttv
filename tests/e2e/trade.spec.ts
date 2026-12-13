@@ -14,5 +14,5 @@ test("paper order debits private account and publishes a safe fill", async ({
   await expect(page.getByText("999.44 paper credits")).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Activity" }).click();
-  await expect(page.getByText("A paper order was filled.")).toBeVisible();
+  await expect(page.getByText("A paper order was filled.").first()).toBeVisible();
 });

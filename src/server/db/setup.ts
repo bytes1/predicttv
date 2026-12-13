@@ -5,7 +5,13 @@ import { citizens } from "../../shared/contracts";
 import { transaction } from "./connection";
 
 export async function migrate(pool: Pool) {
-  for (const version of ["001_foundation","002_market","003_episode"]) await applyMigration(pool,version);
+  for (const version of [
+    "001_foundation",
+    "002_market",
+    "003_episode",
+    "004_settlement",
+  ])
+    await applyMigration(pool, version);
 }
 
 async function applyMigration(pool:Pool,version:string) {
