@@ -1,0 +1,184 @@
+"use client";
+
+import { Component, useRef, useState, type ReactNode } from "react";
+import dynamic from "next/dynamic";
+import "./world/world.css";
+const Village=dynamic(()=>import("./world/village"),{ssr:false});
+class CanvasBoundary extends Component<{children:ReactNode; fallback:()=>void}> {
+  state={failed:false};
+  static getDerivedStateFromError(){return {failed:true};}
+  componentDidCatch(){this.props.fallback();}
+  render(){return this.state.failed?null:this.props.children;}
+}
+import { PaperMarket } from "./paper-market";
+import { useVillage } from "@/lib/village";
+import { ActivityFeed } from "./activity";
+import {
+  Activity,
+  ChartCandlestick,
+  ChevronRight,
+  ImageIcon,
+  Settings,
+  Type,
+  Trophy,
+  Users,
+  Wallet,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+
+const sections = [
+  [
+    "Markets",
+    ChartCandlestick,
+    "Buy at the posted price or better. Unfilled shares cancel immediately.",
+  ],
+  ["Citizens", Users, "Village residents · Sentinel is inactive"],
+  ["Activity", Activity, "Recent public events in the village"],
+  ["Portfolio", Wallet, "Your private paper account"],
+  ["Leaderboard", Trophy, "Rankings will appear after forecasts settle."],
+] as const;
+
+export default function VillageMenu() {
+  const [plain, setPlain] = useState(false);
+  const nav=useRef<HTMLElement>(null);
+  const [site,setSite]=useState<number>();
+  const fallback=()=>setPlain(true);
+  const { world, account, status, failed, retry } = useVillage();
+  return (
+    <main className={plain ? "stage plain" : "stage village"}>
+      {!plain&&<CanvasBoundary fallback={fallback}><Village event={world?.events.at(-1)} fallback={fallback}
+        open={i=>{
+          setSite(i);
+          nav.current?.querySelectorAll("button")[[2,0,1,0,2][i]]?.click();
+        }}/></CanvasBoundary>}
+      <header className="bar">
+        <Badge className="badge">
+          <i aria-hidden />
+          {world?.mode === "live"
+            ? "PAPER MODE"
+            : "DEMO FIXTURES — NOT LIVE"}
+        </Badge>
+        <Sheet>
+          <SheetTrigger
+            render={<Button className="gear" aria-label="Settings" />}
+          >
+            <Settings aria-hidden />
+          </SheetTrigger>
+          <SheetContent className="panel">
+            <SheetTitle>Settings</SheetTitle>
+            <SheetDescription>Choose how to view the village.</SheetDescription>
+            <label>
+              <input
+                type="checkbox"
+                checked={plain}
+                onChange={(e) => setPlain(e.target.checked)}
+              />
+              Text view
+            </label>
+          </SheetContent>
+        </Sheet>
+      </header>
+      <section className="welcome" aria-labelledby="title">
+        <h1 className="logo" id="title">
+          <svg
+            aria-hidden="true"
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 28 26"
+            shapeRendering="crispEdges"
+          >
+            <path
+              fill="#ffbf55"
+              d="M6 0h2v2H6zm2 2h2v2H8zm2 2h2v2h-2zm10-4h2v2h-2zm-2 2h2v2h-2zm-2 2h2v2h-2zM2 6h24v2h2v14h-2v2h-2v2h-4v-2H8v2H4v-2H2v-2H0V8h2z"
+            />
+            <path fill="#fff4ce" d="M2 6h24v2H2zM0 8h2v12H0z" />
+            <path fill="#bd603a" d="M2 22h24v2H2zm24-14h2v14h-2z" />
+            <path
+              fill="#211932"
+              d="M4 10h15v1h1v9h-1v1H4v-1H3v-9h1zm18 1h3v3h-3zm0 5h3v2h-3z"
+            />
+            <path fill="#fff4ce" d="M7 13h2v3H7zm7 0h2v3h-2zm-5 4h5v1H9z" />
+          </svg>
+          <span style={{ color: "inherit" }}>
+            Predict<span>TV</span>
+          </span>
+        </h1>
+        <p className="tagline">Watch the future unfold.</p>
+        <nav ref={nav} className="menu" aria-label="Village">
+          {sections.map(([name, Icon, description]) => (
+            <Sheet key={name} onOpenChange={open=>{if(!open)setSite(undefined);}}>
+              <SheetTrigger
+                render={
+                  <Button className={name === "Markets" ? "primary" : ""} />
+                }
+              >
+                <Icon aria-hidden />
+                {name}
+                <ChevronRight aria-hidden />
+              </SheetTrigger>
+              <SheetContent className="panel">
+                <SheetTitle>{name}</SheetTitle>
+                <SheetDescription>{description}</SheetDescription>
+                {site!==undefined&&<div className="story">{[
+                  "Newsroom · Scout checks incoming solar observations.",
+                  "Observatory · Athena checks the evidence and reviews the rule.",
+                  "Council · Forge proposes the question for review.",
+                  "Exchange · Bull and Bear forecast independently.",
+                  "Studio · Echo summarizes public events."
+                ][site]}</div>}
+                {name === "Activity" && (
+                  <ActivityFeed world={world} status={status} />
+                )}
+                {name === "Citizens" && (
+                  <ul className="residents">
+                    {world?.citizens.map((c) => (
+                      <li key={c}>{c}</li>
+                    ))}
+                  </ul>
+                )}
+                {name === "Portfolio" &&
+                  (account ? (
+                    <div>
+                      <strong className="balance">
+                        {(
+                          BigInt(account.availableTicks) / BigInt(100)
+                        ).toLocaleString("en-US")}.{account.availableTicks.slice(-2).padStart(2,"0")}{" "}
+                        paper credits
+                      </strong>
+                      <PaperMarket portfolio ready cursor={world?.cursor} refresh={retry} />
+                    </div>
+                  ) : failed ? (
+                    <Button onClick={retry}>Retry connection</Button>
+                  ) : (
+                    <p>Opening account…</p>
+                  ))}
+                {name === "Markets" && (
+                  <PaperMarket ready={!!account && status==="Connected"} cursor={world?.cursor} refresh={retry} />
+                )}
+              </SheetContent>
+            </Sheet>
+          ))}
+        </nav>
+      </section>
+      <footer className="foot">
+        <span>
+          {plain ? "Village illustration hidden." : "Paper credits only"}
+        </span>
+        <span className="sync" data-ok={status==="Connected"} role="status">
+          {status}
+        </span>
+        <button onClick={() => setPlain(!plain)}>
+          {plain ? <ImageIcon size={17} /> : <Type size={17} />}
+          {plain ? "Village view" : "Text view"}
+        </button>
+      </footer>
+    </main>
+  );
+}

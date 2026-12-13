@@ -1,0 +1,95 @@
+.stage {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  color: #fff6dc;
+  background: #17162e;
+  font-family: "DM Sans Variable", sans-serif;
+  isolation: isolate;
+  position: relative;
+}
+.stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(90deg, #100d28a6, #15112e42 38%, transparent 64%),
+              linear-gradient(0deg, #0f102689, transparent 17%),
+              url('/valley.png') 54% center / cover;
+}
+.plain::before { display: none }
+.bar, .foot { display: flex; align-items: center; justify-content: space-between; padding: clamp(18px,3vw,40px); gap: 10px }
+.bar .badge, .bar .gear, .menu button {
+  color: #fff6dc;
+  background: #191731eb;
+  border: 2px solid #100e24;
+  box-shadow: inset 0 0 0 1px #69617a, 0 4px #0c0a20;
+  border-radius: 9px;
+}
+.bar .badge { font-size: 11px; font-weight: 800; letter-spacing: .09em; height: 34px; padding: 0 14px; gap: 10px }
+.badge i { background: #ffbd69; width: 8px; height: 8px; box-shadow: 0 0 9px #ffbd6966 }
+.bar .gear { width: 46px; height: 46px }
+.bar .gear svg { width: 22px; height: 22px }
+.welcome { margin: auto 0 auto 8.3vw; width: fit-content; padding: 32px 0 }
+.logo { display: flex; align-items: center; gap: .15em; font: 400 clamp(86px,9.4vw,158px)/.8 "Jersey 10",monospace; letter-spacing: -.015em; color: #fff4ce; filter: drop-shadow(0 5px #29182e) drop-shadow(0 3px #0c0921) }
+.logo span { color: #ffbf53 }
+.logo svg { width: .76em; height: .76em; margin-top: -.09em }
+.tagline { font-size: clamp(18px,1.55vw,26px); font-weight: 550; margin: 18px 0 36px 4px; text-shadow: 0 2px 5px #0c0921 }
+.menu { display: grid; gap: 13px; width: clamp(300px,23vw,365px) }
+.menu button { justify-content: start; height: clamp(48px,6.6svh,62px); gap: 16px; padding: 0 20px; font-size: 17px; font-weight: 700; transition: transform .15s }
+.menu button svg { width: 21px; height: 21px; color: #ffcb78 }
+.menu button svg:last-child { margin-left: auto; color: #aea6c5; width: 17px }
+.stage button:focus-visible { outline: 3px solid white; outline-offset: 5px }
+.menu .primary, .menu button:hover, .bar .gear:hover {
+  background: #ffbf55; color: #261830;
+  box-shadow: inset 0 3px #ffe490, inset 0 -4px #d88339, 0 4px #0c0a20;
+}
+.menu button.primary svg, .menu button:hover svg:last-child, .menu button:hover svg { color: inherit }
+.menu button:hover { transform: translateX(5px) }
+.foot { font-size: 13px; font-weight: 600; text-shadow: 0 1px 4px black; padding-top: 12px }
+.foot button { cursor: pointer; display: flex; gap: 8px; align-items: center }
+.foot button:hover { text-decoration: underline }
+.panel { font-family: "DM Sans Variable",sans-serif; padding: 22px; background: #191731; color: #fff6dc; border-color: #655974 }
+.panel h2 { font: 38px/1 "Jersey 10", monospace; color: #ffc368 }
+.panel p { color: #d8d2e4; line-height: 1.6; font-size: 16px }
+.panel label { display: flex; align-items:center; gap: 12px; cursor:pointer }
+.panel input { accent-color: #ffbf55; width: 20px; height: 20px }
+.panel { overflow: auto; gap: 18px; padding: 36px 26px; border-left: 2px solid #62516f }
+.panel h2 { font-size: 52px }
+.panel p { margin-top: -10px }
+.panel button:focus-visible { outline: 2px solid #ffcb78 }
+[data-slot=sheet-overlay] { backdrop-filter: none; background: #100d2833 }
+.feed .connection, .feed li { display: flex; align-items: center; gap: 14px }
+.feed .connection { font-size: 13px; color: #ffcc80; font-weight: 700; margin: 6px 0 20px }
+.feed li, .residents li { padding: 17px 0; border-top: 1px solid #ffffff24 }
+.feed li svg { color: #ffcb78; flex-shrink: 0 }
+.feed time { display: block; font-size: 12px; color: #c2b9d7; margin-top: 5px }
+.balance { display: block; font-size: 24px; color: #ffc368; margin-bottom: 26px }
+.sync { background: #17162ee6; border-radius: 6px; padding: 5px 10px }
+.foot { flex-wrap: wrap }
+.ticket { display:grid; gap:14px }
+.ticket strong,.ticket output { color:#ffcb78 }
+.ticket h3 { font-size:20px; font-weight:700; line-height:1.25 }
+.ticket small { color:#d8d2e4 }
+.ticket button { height:42px; background:#393552; color:#fff6dc; cursor:pointer }
+.ticket button[aria-pressed=true], .ticket button[type=submit] { color:#22172e; background:#ffbf55 }
+.ticket label { justify-content:space-between }
+.ticket input { color:#fff6dc; width:100px; height:38px; border:1px solid #837b9b; border-radius:6px; padding:6px }
+@media (max-width: 520px) {
+  .panel[data-side=right] { width: min(91%,390px); padding: 30px 20px }
+  .sync { order: 3; margin: auto; text-align: center; width: 100% }
+}
+@media (max-width: 700px) {
+  .stage::before { background: linear-gradient(#17162e33,transparent 40%,#101021aa 86%),url('/valley.png') 74% center / cover }
+  .welcome { margin: auto; width: 100%; padding: 28px 0 12px; text-align:center }
+  .logo { font-size: min(19vw,102px); justify-content:center; -webkit-text-stroke: 1px #321f37 }
+  .tagline { margin: 14px 0 clamp(60px,19svh,200px); font-size: 17px; text-shadow: 0 1px 2px #0c0921, 0 1px 4px #0c0921, 0 1px 9px #0c0921 }
+  .menu { width: min(78%,320px); margin: auto; gap: 10px }
+  .menu button { height: 47px; font-size: 16px }
+  .bar .badge { font-size: 9px }
+  .foot { font-size: 12px; padding-top: 18px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu button:hover { transform: none }
+  *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important }
+}

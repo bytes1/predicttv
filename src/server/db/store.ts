@@ -1,0 +1,107 @@
+import { randomUUID } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { accountSchema, ticks } from "../../shared/contracts";
+import { joined, publicEvent, type Store } from "../store";
+import { transaction } from "./connection";
+import { issue, seeds } from "./setup";
+
+async function lookup(c: PoolClient | Pool, hash: string) {
+  const { rows } = await c.query(
+    `SELECT participant_id AS "participantId", available_ticks::text AS "availableTicks",
+    reserved_ticks::text AS "reservedTicks" FROM sessions JOIN accounts USING(participant_id)
+    WHERE id_hash=$1 AND expires_at>clock_timestamp()`,
+    [hash],
+  );
+  return rows.length ? accountSchema.parse(rows[0]) : undefined;
+}
+
+export class NeonStore implements Store {
+  readonly mode = "live";
+  constructor(private readonly pool: Pool) {}
+  async ready() {
+    const { rows } = await this.pool.query(
+      `SELECT p.id, p.display_name, a.role, a.enabled
+      FROM participants p JOIN accounts ac ON ac.participant_id=p.id
+      JOIN credit_journal j ON j.account_id=p.id AND j.reason='ISSUANCE'
+      LEFT JOIN agents a ON a.participant_id=p.id
+      WHERE p.id=ANY($1::uuid[]) AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='001_foundation')
+      AND EXISTS(SELECT 1 FROM event_cursor_lock WHERE singleton)
+      AND to_regclass('sessions') IS NOT NULL AND to_regclass('events') IS NOT NULL
+      AND to_regclass('runtime_leases') IS NOT NULL
+      AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='002_market')
+      AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='003_episode')`,
+      [seeds.map((s) => s.id)],
+    );
+    return (
+      rows.length === seeds.length &&
+      seeds.every(({ id, name }) =>
+        rows.some(
+          (r) =>
+            r.id === id &&
+            r.display_name === name &&
+            (name === "Treasury" || r.role === name) &&
+            (name !== "Sentinel" || !r.enabled),
+        ),
+      )
+    );
+  }
+  me(hash: string) {
+    return lookup(this.pool, hash);
+  }
+  join(hash: string, signup: string, expires: number) {
+    return transaction(this.pool, async (c) => {
+      await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+        signup,
+      ]);
+      const prior = await c.query(
+        "SELECT id_hash FROM sessions WHERE signup_hash=$1",
+        [signup],
+      );
+      if (prior.rows.length)
+        return prior.rows[0].id_hash === hash ? lookup(c, hash) : undefined;
+      const id = randomUUID();
+      await issue(c, id, "HUMAN", null);
+      await c.query(
+        "INSERT INTO sessions(id_hash,signup_hash,participant_id,expires_at) VALUES($1,$2,$3,$4)",
+        [hash, signup, id, new Date(expires)],
+      );
+      const account = await lookup(c, hash);
+      if (!account) throw Error("Expired signup");
+      // Last domain lock. The counter rolls back with the event and is held to commit.
+      const { rows } = await c.query(
+        "UPDATE event_cursor_lock SET cursor_id=cursor_id+1 WHERE singleton RETURNING cursor_id::text",
+      );
+      const event = joined(rows[0].cursor_id);
+      await c.query("INSERT INTO events(id,public_payload) VALUES($1,$2)", [
+        event.id,
+        event,
+      ]);
+      return account;
+    });
+  }
+  recent(limit: number) {
+    return transaction(
+      this.pool,
+      async (c) => {
+        const cursor = ticks.parse(
+          (
+            await c.query(
+              "SELECT cursor_id::text FROM event_cursor_lock WHERE singleton",
+            )
+          ).rows[0].cursor_id,
+        );
+        const { rows } = await c.query(
+          "SELECT id::text AS seq,public_payload FROM events ORDER BY id DESC LIMIT $1",
+          [limit],
+        );
+        return {
+          cursor,
+          events: rows
+            .reverse()
+            .map((r) => publicEvent({ ...r.public_payload, id: r.seq })),
+        };
+      },
+      true,
+    );
+  }
+}

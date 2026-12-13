@@ -1,0 +1,260 @@
+.stage.village {
+  height: 100svh;
+  overflow: hidden;
+  background: linear-gradient(
+    175deg,
+    #ffc699 0%,
+    #eca4a2 12%,
+    #9d9cbe 31%,
+    #488eaf 60%,
+    #285479 100%
+  );
+}
+.village::before {
+  display: none;
+}
+.world {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+.world canvas {
+  cursor: grab;
+}
+.world canvas:active {
+  cursor: grabbing;
+}
+.village .bar,
+.village .foot,
+.village .welcome {
+  position: absolute;
+  z-index: 9;
+  pointer-events: none;
+}
+.village button,
+.village nav {
+  pointer-events: auto;
+}
+.village .bar {
+  inset: 0 0 auto;
+  justify-content: flex-end;
+  padding: 20px 26px;
+  gap: 18px;
+}
+.village .welcome {
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+}
+.village .logo {
+  position: absolute;
+  top: 22px;
+  left: 28px;
+  font-size: 54px;
+  filter: drop-shadow(0 3px #281730);
+  -webkit-text-stroke: 1px #2b1834;
+}
+.village .tagline {
+  display: none;
+}
+.village .menu {
+  position: absolute;
+  bottom: 23px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 4px;
+  width: max-content;
+  padding: 6px;
+  background: #191731f5;
+  border: 2px solid #100e24;
+  box-shadow:
+    inset 0 0 0 1px #746a89,
+    0 4px #100e24;
+  border-radius: 15px;
+}
+.village .menu button {
+  height: 50px;
+  gap: 9px;
+  font-size: 15px;
+  padding: 0 17px;
+}
+.village .menu button:not(.primary):not(:hover) {
+  border-color: transparent;
+  box-shadow: none;
+  background: none;
+}
+.village .menu button:hover {
+  transform: none;
+}
+.village .menu svg:last-child {
+  display: none;
+}
+.village .foot {
+  inset: auto 0 27px;
+  padding: 0 27px;
+}
+.village .foot > span:first-child {
+  display: none;
+}
+.sync:before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  background: #ffc061;
+  border-radius: 50%;
+}
+.sync[data-ok="true"]:before {
+  background: #72e5ad;
+}
+.village .foot button,
+.lens button,
+.site-label,
+.resident-label {
+  color: #fff6dc;
+  background: #201b38f5;
+  border: 1px solid #120d27;
+  box-shadow:
+    inset 0 0 0 1px #ffffff36,
+    0 3px #110c26;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.lens {
+  position: absolute;
+  right: 27px;
+  top: 45%;
+  display: grid;
+  gap: 9px;
+  z-index: 8;
+}
+.lens button {
+  padding: 11px;
+}
+.site-label,
+.resident-label {
+  font-size: 13px;
+  white-space: nowrap;
+  padding: 5px 12px;
+  position: relative;
+}
+.site-label {
+  position: absolute;
+  top: -100px;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+}
+.site-label:after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: calc(50% - 6px);
+  border: 6px solid transparent;
+  border-top: 8px solid #201b38;
+}
+.lens button:hover,
+.site-label:hover,
+.resident-label {
+  background: #ffc368;
+  color: #191731;
+}
+.story,
+.ticket details {
+  color: #fff0ce;
+  background: #ffffff0b;
+  padding: 12px;
+  border-radius: 9px;
+  font-size: 14px;
+}
+.ticket summary {
+  cursor: pointer;
+  color: #ffcb78;
+}
+.ticket details div {
+  margin-top: 8px;
+}
+.ticket details a {
+  text-decoration: underline;
+}
+@media (max-width: 1100px) {
+  .village .foot {
+    bottom: 100px;
+    padding: 0 12px;
+  }
+  .village .menu button {
+    font-size: 13px;
+    padding: 0 12px;
+  }
+}
+@media (max-width: 760px) {
+  .village .bar {
+    padding: 13px;
+  }
+  .village .logo {
+    top: 18px;
+    left: 14px;
+    font-size: 36px;
+  }
+  .village .badge {
+    position: absolute;
+    top: 68px;
+    left: 15px;
+  }
+  .village .menu {
+    width: calc(100% - 16px);
+    max-width: 500px;
+    bottom: 14px;
+    gap: 0;
+  }
+  .village .menu button {
+    flex: 1;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    font-size: clamp(9px, 2.6vw, 12px);
+    padding: 0 2px;
+    height: 55px;
+  }
+  .village .foot {
+    bottom: 101px;
+  }
+  .lens {
+    top: 119px;
+    right: 12px;
+    display: flex;
+  }
+  .lens button {
+    padding: 8px;
+  }
+  .site-label {
+    font-size: 10px;
+    padding: 4px 6px;
+  }
+  .village .sync {
+    width: auto;
+    margin: 0;
+    order: 0;
+  }
+  .village .foot button {
+    font-size: 12px;
+  }
+}
+.panel:has(.forecast) { width:min(94vw,420px); max-width:420px; padding:24px; gap:14px }
+.panel:has(.forecast) h2 { font-size:40px }
+.panel:has(.forecast) > p { display:none }
+.panel .ticket {gap:10px}
+.forecast {display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:13px;line-height:1.4}
+.forecast .research,.forecast details {grid-column:1/-1}
+.forecast .research {color:#fff4d6;display:grid;gap:4px}
+.forecast small {font-size:11px}
+.forecast a {color:#ffcb78;text-decoration:underline;text-underline-offset:3px}
+.forecast article {background:#183c3b;border:1px solid #327261;padding:11px;border-radius:10px}
+.forecast article+article {background:#412640;border-color:#824362}
+.forecast article strong {display:block;color:#85efc3;font-size:21px;margin:2px 0}
+.forecast article+article strong {color:#ff9eaf}
+.forecast article div {font-size:12px}
