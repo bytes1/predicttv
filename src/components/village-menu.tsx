@@ -54,7 +54,7 @@ export default function VillageMenu() {
   const { world, account, status, failed, retry } = useVillage();
   return (
     <main className={plain ? "stage plain" : "stage village"}>
-      {!plain&&<CanvasBoundary fallback={fallback}><Village event={world?.events.at(-1)} fallback={fallback}
+      {!plain&&<CanvasBoundary fallback={fallback}><Village events={world?.events} event={world?.events.at(-1)} fallback={fallback}
         open={i=>{
           setSite(i);
           nav.current?.querySelectorAll("button")[[2,0,1,0,2][i]]?.click();
