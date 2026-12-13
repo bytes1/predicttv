@@ -167,6 +167,13 @@ export function demo(id: string, now = Date.now()) {
 }
 export function agentOrder(id: string, f: Episode["Bull"]) {
   return f.buy
-    ? { marketId: id, side: "BUY" as const, tif: "IOC" as const, ...f.buy }
+    ? {
+        marketId: id,
+        side: "BUY" as const,
+        tif: f.buy.tif ?? ("IOC" as const),
+        outcome: f.buy.outcome,
+        quantity: f.buy.quantity,
+        limitTick: f.buy.limitTick,
+      }
     : null;
 }

@@ -40,7 +40,8 @@ export class NeonStore implements Store {
       AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='003_episode')
       AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='004_settlement')
       AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='005_broadcast')
-      AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='006_autonomous')`,
+      AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='006_autonomous')
+      AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='007_orderbook')`,
       [seeds.map((s) => s.id)],
     );
     return (

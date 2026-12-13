@@ -34,6 +34,7 @@ export function safeNewTvWatchUrl(raw?: string | null): string | null {
   }
 }
 
+// Publish meaningful committed public activity only; omit minor resting order placements/cancellations.
 export const BROADCASTABLE_EVENTS: ReadonlySet<PublicEvent["type"]> = new Set([
   "NEWS_DISCOVERED",
   "RESEARCH_DONE",
@@ -41,8 +42,8 @@ export const BROADCASTABLE_EVENTS: ReadonlySet<PublicEvent["type"]> = new Set([
   "REVIEWED",
   "FORECAST_RECORDED",
   "MARKET_OPENED",
-  "ORDER_PLACED",
   "TRADE_EXECUTED",
+  "SENTIMENT_SHIFT",
   "MARKET_CLOSED",
   "RESOLUTION_PENDING",
   "MARKET_RESOLVED",
@@ -187,10 +188,11 @@ export function formatBroadcastStep(
   const safeUrl = participationUrlFor(participationUrl);
   const stepType: FormattedStep["type"] =
     safe.type === "MARKET_OPENED" ||
+    safe.type === "SENTIMENT_SHIFT" ||
     safe.type === "MARKET_CLOSED" ||
     safe.type === "MARKET_RESOLVED"
       ? "milestone"
-      : safe.type === "TRADE_EXECUTED" || safe.type === "ORDER_PLACED"
+      : safe.type === "TRADE_EXECUTED"
         ? "action"
         : safe.type === "NEWS_DISCOVERED" ||
             safe.type === "RESEARCH_DONE" ||

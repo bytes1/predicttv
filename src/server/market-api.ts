@@ -4,7 +4,7 @@ import { z } from "zod";
 import { runtime } from "./runtime";
 import { failure, privateHeaders } from "./auth";
 import { Rejected } from "./exchange";
-import { buySchema } from "../shared/market";
+import { orderSchema } from "../shared/market";
 
 async function body(req: Request) {
   if (
@@ -27,7 +27,7 @@ async function body(req: Request) {
     text += decoder.decode(value, { stream: true });
   }
   try {
-    return buySchema.safeParse(JSON.parse(text + decoder.decode())).data;
+    return orderSchema.safeParse(JSON.parse(text + decoder.decode())).data;
   } catch {
     return;
   }
@@ -35,7 +35,7 @@ async function body(req: Request) {
 
 export async function marketApi(
   req: Request,
-  action: "list" | "market" | "book" | "positions" | "buy",
+  action: "list" | "market" | "book" | "positions" | "buy" | "cancel",
   id?: string,
 ) {
   await connection();
@@ -52,7 +52,20 @@ export async function marketApi(
       if (!account) return failure(401, "SESSION_REQUIRED");
       const input = await body(req);
       if (!input) return failure(400, "INVALID_ORDER");
-      return send(await exchange.buy(account.participantId, auth.key, input));
+      return send(
+        await exchange.placeOrder(account.participantId, auth.key, input),
+      );
+    }
+    if (action === "cancel") {
+      const auth = sessions.authorize(req);
+      if (auth instanceof Response) return auth;
+      const account = await sessions.account(req);
+      if (!account) return failure(401, "SESSION_REQUIRED");
+      if (!z.uuid().safeParse(id).success)
+        return failure(400, "INVALID_ORDER");
+      return send(
+        await exchange.cancelOrder(account.participantId, auth.key, id!),
+      );
     }
     if (action !== "list" && !z.uuid().safeParse(id).success)
       return failure(400, "INVALID_MARKET");
@@ -64,7 +77,16 @@ export async function marketApi(
       if (!account) return failure(401, "SESSION_REQUIRED");
       return send(await exchange.position(account.participantId, m.id));
     }
-    return send(action === "book" ? { YES: m.YES, NO: m.NO } : m);
+    return send(
+      action === "book"
+        ? {
+            YES: m.YES,
+            NO: m.NO,
+            book: m.book,
+            recentTrades: m.recentTrades ?? [],
+          }
+        : m,
+    );
   } catch (error) {
     return error instanceof Rejected
       ? failure(409, error.message)

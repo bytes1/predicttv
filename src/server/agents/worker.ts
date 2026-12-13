@@ -9,7 +9,12 @@ import { launchSchema } from "../../shared/market";
 import { agentOrder, assemble, roles, type Role } from "./episode";
 import { decisionEvent } from "./events";
 import { checkSource, discover } from "./source";
-import { configuration, modelDecision } from "./model";
+import {
+  agentTradeDecision,
+  configuration,
+  modelDecision,
+  type AgentTradeContext,
+} from "./model";
 
 export const claimSQL = `UPDATE episode_job SET status='running',lease_token=$1,
  lease_until=clock_timestamp()+interval '90 seconds',updated_at=now(),attempts=attempts+1
@@ -114,6 +119,7 @@ export async function prepareNextEpisode(
 export interface EpisodeDeps {
   discover?: typeof discover;
   decide?: typeof modelDecision;
+  tradeDecide?: typeof agentTradeDecision;
   config?: ReturnType<typeof configuration>;
   now?: () => number;
 }
@@ -298,13 +304,14 @@ export async function runEpisode(pool: Pool, deps: EpisodeDeps = {}) {
         await setAgentStatus(c, "Maker", "quoting");
         await setAgentStatus(c, "Echo", "narrating");
       });
+      await new PgExchange(pool).quoteMaker(id, 25);
     }
     if (!spec.episode || spec.fixture) throw Error("INVALID_EPISODE");
     for (const name of ["Bull", "Bear"] as const) {
       const order = agentOrder(id, spec.episode[name]);
       if (order && clock() < Date.parse(spec.closeAt)) {
         const actor = seeds.find((seed) => seed.name === name)!.id;
-        await new PgExchange(pool).buy(actor, id, order, async (c) => {
+        await new PgExchange(pool).placeOrder(actor, id, order, async (c) => {
           await fence(c);
           await setAgentStatus(c, name, "forecasted");
         });
@@ -338,6 +345,135 @@ async function publish(c: PoolClient, role: Role, market: string) {
   ]);
 }
 
+export async function runAgentTradingRound(
+  pool: Pool,
+  deps: Pick<EpisodeDeps, "tradeDecide" | "config" | "now"> = {},
+): Promise<number> {
+  const config = deps.config ?? configuration();
+  const clock = deps.now ?? Date.now;
+  const tradeDecideFn = deps.tradeDecide ?? agentTradeDecision;
+  const paused = (
+    await pool.query("SELECT paused FROM episode_job WHERE singleton")
+  ).rows[0]?.paused;
+  if (paused) return 0;
+
+  const exchange = new PgExchange(pool);
+  const market = await exchange.market();
+  if (!market || !market.open || !market.book) return 0;
+
+  // Keep Maker's bounded two-sided inventory-backed bids refreshed on live markets.
+  await exchange.quoteMaker(market.id, 25);
+
+  let executed = 0;
+  for (const name of ["Bull", "Bear"] as const) {
+    if (clock() >= Date.parse(market.closeAt)) break;
+    const actor = seeds.find((s) => s.name === name)!.id;
+    const acct = (
+      await pool.query(
+        "SELECT available_ticks::text AS avail FROM accounts WHERE participant_id=$1",
+        [actor],
+      )
+    ).rows[0];
+    if (!acct) continue;
+
+    // Respect global hourly & daily MiniMax model-call limits before calling the provider.
+    const counts = (
+      await pool.query(
+        `SELECT count(*)::int AS day,
+                count(*) FILTER(WHERE started_at>now()-interval '1 hour')::int AS hour,
+                count(*) FILTER(WHERE role=$1 AND started_at>now()-interval '60 seconds')::int AS recent
+         FROM model_usage WHERE started_at>now()-interval '24 hours'`,
+        [name + ":trade"],
+      )
+    ).rows[0];
+    if (
+      counts.recent > 0 ||
+      counts.hour >= config.hour ||
+      counts.day >= config.day
+    ) {
+      continue;
+    }
+
+    const pos = await exchange.position(actor, market.id);
+    const openOrders = pos.openOrders ?? [];
+    const ctx: AgentTradeContext = {
+      marketId: market.id,
+      question: market.question,
+      closeAt: market.closeAt,
+      availableTicks: acct.avail,
+      positions: {
+        YES: pos.YES,
+        NO: pos.NO,
+        yesReserved: pos.yesReserved ?? 0,
+        noReserved: pos.noReserved ?? 0,
+      },
+      openOrders: openOrders.map((o) => ({
+        id: o.id,
+        side: o.side,
+        outcome: o.outcome,
+        limitTick: o.limitTick,
+        remainingQty: o.remainingQty,
+      })),
+      quotes: {
+        YES: {
+          bestBid: market.book.YES.bestBid?.price ?? null,
+          bestAsk: market.book.YES.bestAsk?.price ?? null,
+          lastPrice: market.book.YES.lastPrice,
+        },
+        NO: {
+          bestBid: market.book.NO.bestBid?.price ?? null,
+          bestAsk: market.book.NO.bestAsk?.price ?? null,
+          lastPrice: market.book.NO.lastPrice,
+        },
+      },
+    };
+
+    const usageId = (
+      await pool.query(
+        "INSERT INTO model_usage(role,model) VALUES($1,$2) RETURNING id",
+        [name + ":trade", config.model],
+      )
+    ).rows[0].id;
+
+    try {
+      const { action, tokens } = await tradeDecideFn(name, ctx, config);
+      await pool.query(
+        "UPDATE model_usage SET succeeded=true,tokens=$1 WHERE id=$2",
+        [tokens, usageId],
+      );
+      if (action.action === "ABSTAIN") continue;
+      if (action.action === "CANCEL") {
+        if (!openOrders.some((o) => o.id === action.orderId)) continue;
+        await exchange.cancelOrder(actor, randomUUID(), action.orderId);
+        await setAgentStatus(pool, name, "idle");
+        executed += 1;
+        continue;
+      }
+      // Enforce bounded exposure: max 20 total held shares per outcome & max 2 open resting orders.
+      const held =
+        action.outcome === "YES"
+          ? pos.YES + (pos.yesReserved ?? 0)
+          : pos.NO + (pos.noReserved ?? 0);
+      if (action.side === "BUY" && held + action.quantity > 20) continue;
+      if (action.tif === "GTC" && openOrders.length >= 2) continue;
+
+      await exchange.placeOrder(actor, randomUUID(), {
+        marketId: market.id,
+        outcome: action.outcome,
+        side: action.side,
+        tif: action.tif,
+        quantity: action.quantity,
+        limitTick: action.limitTick,
+      });
+      await setAgentStatus(pool, name, "forecasted");
+      executed += 1;
+    } catch {
+      /* bounded failure: agent skips this trading round safely without crashing worker */
+    }
+  }
+  return executed;
+}
+
 export async function runWorkerTick(
   pool: Pool,
   options: {
@@ -345,6 +481,7 @@ export async function runWorkerTick(
     runEpisodeEnabled?: boolean;
     runBroadcastEnabled?: boolean;
     ignoreCooldown?: boolean;
+    runAgentTrading?: boolean;
   } = {},
 ) {
   await pool.query(
@@ -359,7 +496,10 @@ export async function runWorkerTick(
     await prepareNextEpisode(pool, {
       ignoreCooldown: options.ignoreCooldown,
     });
-    await runEpisode(pool, options.episodeDeps);
+    const ranEpisode = await runEpisode(pool, options.episodeDeps);
+    if (!ranEpisode && options.runAgentTrading !== false) {
+      await runAgentTradingRound(pool, options.episodeDeps);
+    }
   }
   // 3. Publish committed public events via NewTv.Dev MCP outbox when enabled.
   const broadcastEnabled =

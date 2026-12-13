@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { type Source } from "../../shared/episode";
+import {
+  agentTradeActionSchema,
+  type AgentTradeAction,
+  type Source,
+} from "../../shared/episode";
 import { decisions, proposal, validate, type Role } from "./episode";
 import { readJson } from "./source";
 
@@ -110,6 +114,74 @@ export async function modelDecision(
       role,
       JSON.parse(parsed.choices[0].message.content),
       source,
+    ),
+    tokens: parsed.usage?.total_tokens ?? null,
+  };
+}
+
+export interface AgentTradeContext {
+  marketId: string;
+  question: string;
+  closeAt: string;
+  availableTicks: string;
+  positions: { YES: number; NO: number; yesReserved: number; noReserved: number };
+  openOrders: {
+    id: string;
+    side: "BUY" | "SELL";
+    outcome: "YES" | "NO";
+    limitTick: number;
+    remainingQty: number;
+  }[];
+  quotes: {
+    YES: { bestBid: number | null; bestAsk: number | null; lastPrice: number | null };
+    NO: { bestBid: number | null; bestAsk: number | null; lastPrice: number | null };
+  };
+}
+
+export async function agentTradeDecision(
+  role: "Bull" | "Bear",
+  ctx: AgentTradeContext,
+  cfg: ReturnType<typeof configuration>,
+): Promise<{ action: AgentTradeAction; tokens: number | null }> {
+  const schema = z.toJSONSchema(agentTradeActionSchema);
+  const response = await fetch(cfg.base + "/chat/completions", {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(25000),
+    headers: {
+      Authorization: "Bearer " + cfg.key,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: cfg.model,
+      max_tokens: cfg.tokens,
+      reasoning_split: true,
+      stream: false,
+      messages: [
+        {
+          role: "system",
+          content:
+            tasks[role] +
+            " You may ABSTAIN, PLACE a BUY or SELL order (IOC or GTC, quantity 1-5, limitTick 1-99), or CANCEL one of your own openOrders. Never short-sell shares you do not hold. Do not force a trade or disagreement; abstain when edge is unclear. Return ONLY JSON matching " +
+            JSON.stringify(schema),
+        },
+        { role: "user", content: JSON.stringify(ctx) },
+      ],
+    }),
+  });
+  const parsed = z
+    .object({
+      choices: z
+        .array(
+          z.object({ message: z.object({ content: z.string().max(2000) }) }),
+        )
+        .min(1),
+      usage: z.object({ total_tokens: z.int().nonnegative() }).optional(),
+    })
+    .parse(await readJson(response, 128000));
+  return {
+    action: agentTradeActionSchema.parse(
+      JSON.parse(parsed.choices[0].message.content),
     ),
     tokens: parsed.usage?.total_tokens ?? null,
   };

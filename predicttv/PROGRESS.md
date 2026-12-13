@@ -15,8 +15,44 @@ The current Next.js application is in the workspace root by request. Run package
 | 08 | Rehearsal and evidence | Live Neon + MCP outbox verified, MiniMax/host pending |
 | 09 | Autonomous live runtime | Live Neon + NOAA cycle verified; MiniMax/NewTv creds pending |
 | 10 | Public participation & NewTv integration | Live Neon 2-browser + deploy config verified; MiniMax/host/NewTv auth pending |
+| 11 | Advanced prediction market trading | Two-sided CLOB, GTC/IOC, cancel, P&L, AI trading & 007 verified; MiniMax/host/NewTv auth pending |
 
 ## Fresh build log
+
+### Part 11 · Advanced prediction market trading · December 13, 2026 (UTC)
+
+- **Changed files & additive migration (`007_orderbook.sql`):**
+  - `src/server/db/migrations/007_orderbook.sql` (new additive migration): drops single-seller `one_offer` unique index, adds `seq` (strict price-time priority identity), `tif` (`IOC` | `GTC`), and `reserved_ticks` to `orders`, adds book & open-order partial indexes, replaces `trades` single-fill PK (`buy_order_id`) with multi-fill identity PK `id` while preserving append-only immutability, and adds `realized_pnl_ticks` to `positions`. Registered `007_orderbook` in `src/server/db/setup.ts` and `src/server/db/store.ts` (`NeonStore.ready()`).
+  - `src/shared/contracts.ts`, `src/shared/market.ts`, `src/shared/episode.ts`: added `ORDER_CANCELLED` & `SENTIMENT_SHIFT` event types, `orderSchema` (`BUY`/`SELL`, `IOC`/`GTC`), `orderBookSchema` (bids/asks/spread/lastPrice/depth/stale), `publicTradeSchema`, `openOrderSchema`, `cancelReceiptSchema`, `pnlSchema` (`realizedTicks`, `unrealizedTicks`, explicit `markSource` including `UNAVAILABLE`), and `agentTradeActionSchema` (`ABSTAIN` | `PLACE` | `CANCEL`).
+  - `src/server/exchange.ts`, `src/server/db/exchange.ts`, `src/server/db/settlement.ts`, `src/server/store.ts`: built full two-sided CLOB matching in both `DemoExchange` and `PgExchange` with strict price-time priority (`(limit_tick, seq)`), multi-level partial fills, resting GTC credit/share reserves (`credit_journal` `RESERVE`/`CANCEL_REFUND`/`CLOSE_REFUND`), self-trade prevention (`SELF_TRADE`), naked-short & overdraft rejection (`INVENTORY`/`FUNDS`), idempotent replays & cancels, bounded credit-backed Maker two-sided quoting (`quoteMaker()`), average-cost realized P&L + honest mark-to-bid/last-trade/unavailable unrealized P&L, atomic cancellation & reserve refund of ALL resting BUY and SELL orders across ALL participants in `closeMarket()` before settlement, and strict allowlisted `publicEvent()` projection including `SENTIMENT_SHIFT` (`>= 3` tick actual execution moves).
+  - `src/server/market-api.ts`, `src/app/api/orders/[id]/route.ts`: extended `POST /api/orders` for `BUY`/`SELL` + `IOC`/`GTC`, added authenticated `DELETE /api/orders/[id]` order cancellation, and exposed full order-book depth + recent trades on `GET /api/markets/[id]/book`.
+  - `src/server/agents/episode.ts`, `src/server/agents/model.ts`, `src/server/agents/worker.ts`: added bounded `agentTradeDecision()` and `runAgentTradingRound()` allowing Bull and Bear to `BUY`, `SELL`, place `GTC`/`IOC` limit orders, `CANCEL` own orders, or `ABSTAIN` through the exact same `PgExchange` rules as humans, enforcing balance, inventory, exposure (max 20 shares/outcome, max 2 open orders), and hourly/daily MiniMax model-call limits.
+  - `src/server/broadcast/newtv.ts`: filtered minor order-book churn (`ORDER_PLACED` & `ORDER_CANCELLED` excluded from NewTv.Dev broadcasts) while publishing meaningful trades, `SENTIMENT_SHIFT` milestones, AI decisions, and market closing/settlement with the participation URL and `uncertain` delivery safety intact.
+  - `src/components/paper-market.tsx`, `src/components/village-menu.tsx`, `src/components/world/world.css`, `playwright.config.ts`: upgraded `Markets` & `Portfolio` (preserving the 3D village) with `Buy`/`Sell` & `Marketable (IOC)`/`Limit (GTC)` selectors, live bid/ask/spread display, clickable depth ladder (`Book`), `Trades`, actual-execution SVG `Chart` (zero artificial data), `Open` orders with one-click `Cancel`, reserved credits/shares display, Realized & Unrealized P&L (identifying unavailable marks clearly), and transient fetch retry resilience.
+  - `tests/unit/orderbook.test.ts`: added 4 comprehensive unit tests covering price-time priority, multi-level partial fills, human-to-human & agent matching, P&L, cancel refunds, naked-short/balance/STP/idempotency protections, settlement with outstanding orders, and NewTv broadcast filtering.
+- **Executed checks & actual results (Windows PowerShell via `pnpm.cmd`; zero secrets printed):**
+  - **Offline & local production fixture checks:**
+    - `pnpm.cmd lint`: passed (0 errors, 0 warnings).
+    - `pnpm.cmd typecheck`: passed (0 errors).
+    - `pnpm.cmd test`: passed (8 files, **40/40** unit tests).
+    - `pnpm.cmd build`: passed (Next.js 16.5.1 Turbopack production build, 18 routes including `DELETE /api/orders/[id]`).
+    - `pnpm.cmd test:e2e`: passed (**9/9** Chromium E2E tests, 2.1m; verified 390px & 1440px responsive layout with zero overflow, keyboard/text-view accessibility, and `.next/static` secret scan).
+  - **Live NeonDB + real NOAA SWPC + two-browser + AI order-book verification (`verify-part11-orderbook.ts`, 5/5 passed):**
+    - Applied `007_orderbook` migration twice (repeatable) + `seed()` on live NeonDB; `NeonStore.ready() === true`.
+    - Launched real-NOAA episode (using a clearly labeled local mock MiniMax harness since `MINIMAX_API_KEY`/`MINIMAX_MODEL` are unset); verified Maker posted bounded two-sided quotes (`YES 52t bid / 56t ask`, spread `4t`).
+    - Verified two independent Chromium sessions trading against each other (`Browser A` bought `5 YES @ 56t`, posted resting `SELL 3 YES @ 54t`; `Browser B` saw tightened `2t` spread and placed `BUY 5 YES GTC @ 54t` -> partial fill of 3 + 2 resting) + Bull AI agent selling `1 YES @ 54t` into Browser B's resting bid + Bear AI agent placing resting `BUY 2 YES @ 53t` + Browser A's realized P&L (`-0.06 cr`) + Browser B clicking `Cancel` and receiving `0.54` credits refund.
+    - Verified naked short selling (`INVENTORY`), self-trade prevention (`SELF_TRADE`), idempotent duplicate order replay, and full server restart persistence (`Reserved in open bids: 0.88 credits`, `Open orders (2)`).
+    - Verified `closeMarket()` cancelled all outstanding BUY & SELL orders across Browser A, Bear, and Maker (`open_orders === 0`, `res_shares === 0`, `res_ticks === "0"`), deterministic YES settlement conserved 100% of credits, shares, and vault collateral (`balanced`, `res_zero`, `vault_zero`, `shares_zero`), and NewTv outbox skipped `ORDER_PLACED`/`ORDER_CANCELLED` (`0` noisy broadcasts sent) while publishing meaningful trades and settlement.
+  - **Blocked / unverified live external actions (not fabricated):**
+    - Live MiniMax API forecast & trading round (`MINIMAX_API_KEY` / `MINIMAX_MODEL` unset in `.env`).
+    - Public always-on deployment & authorized live external NewTv.Dev `register_agent` / `go_live`.
+    - `pnpm test:integration` (separate disposable `TEST_DATABASE_URL` / `NEON_TEST_ENDPOINT` unset).
+- **Handoff for Part 12:**
+  1. Supply live `MINIMAX_API_KEY` and `MINIMAX_MODEL` in private `.env.local` (or host dashboard) to run one real bounded MiniMax autonomous episode + live `runAgentTradingRound` (Bull/Bear buying, selling, placing limits, cancelling, or abstaining) through real NOAA settlement.
+  2. Deploy the single always-on HTTPS Node container (`Dockerfile` + `render.yaml`, `numInstances: 1`) after running `pnpm db:migrate` (`001`–`007`) and `pnpm db:seed`, verify `/healthz` and `/readyz` return `200`, and activate dedicated NewTv.Dev broadcasting (`pnpm newtv:register --confirm-register`, `NEWTV_EVENT_CODE=AGEN-Y866`, `NEWTV_TEAM=PredictTV`) once explicitly authorized.
+  3. Optional Part 12 polish: populate the `Leaderboard` sheet from settled `redemptions` / realized P&L (strictly opt-in/anonymous public rankings) and add E2E tests specifically exercising UI limit-order placement & cancellation in fixture mode. No automatic commit or deployment performed.
+
+Suggested commit — `feat: upgrade PredictTV to a two-sided GTC/IOC prediction exchange with order book, P&L, and AI trading`
 
 ### Part 10 · Public participation and live NewTv.Dev integration · December 13, 2026 (UTC)
 

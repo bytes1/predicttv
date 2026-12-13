@@ -81,14 +81,52 @@ async function releaseOffersAndCloseLocked(
      FROM positions WHERE market_id=$1 ORDER BY participant_id,outcome FOR UPDATE`,
     [marketId],
   );
+  const openRows = (
+    await c.query(
+      `SELECT id,participant_id,side,outcome,remaining_qty,reserved_ticks::text AS reserved_ticks,status
+       FROM orders
+       WHERE market_id=$1 AND status IN ('OPEN','PARTIAL')
+       ORDER BY id FOR UPDATE`,
+      [marketId],
+    )
+  ).rows;
+
+  // Refund all reserved paper credits on outstanding BUY limit orders before settlement.
+  const refundsByActor = new Map<string, bigint>();
+  for (const o of openRows) {
+    if (o.side === "BUY") {
+      const r = BigInt(o.reserved_ticks ?? "0");
+      if (r > BigInt(0)) {
+        refundsByActor.set(
+          o.participant_id,
+          (refundsByActor.get(o.participant_id) ?? BigInt(0)) + r,
+        );
+      }
+    }
+  }
+  const refundActors = Array.from(refundsByActor.keys()).sort();
+  if (refundActors.length) {
+    await c.query(
+      "SELECT participant_id FROM accounts WHERE participant_id=ANY($1::uuid[]) ORDER BY participant_id FOR UPDATE",
+      [refundActors],
+    );
+    for (const actor of refundActors) {
+      const amount = refundsByActor.get(actor)!;
+      await c.query(
+        "UPDATE accounts SET available_ticks=available_ticks+$2,reserved_ticks=reserved_ticks-$2 WHERE participant_id=$1",
+        [actor, String(amount)],
+      );
+      await c.query(
+        `INSERT INTO credit_journal(operation_id,account_id,available_delta,reserved_delta,reason,market_operation,vault_delta)
+         VALUES($1,$2,$3,$4,'CLOSE_REFUND',$5,0)`,
+        [randomUUID(), actor, String(amount), String(-amount), marketId],
+      );
+    }
+  }
+
   await c.query(
-    `SELECT id,outcome,remaining_qty,status
-     FROM orders WHERE market_id=$1 AND side='SELL' ORDER BY outcome FOR UPDATE`,
-    [marketId],
-  );
-  await c.query(
-    `UPDATE orders SET remaining_qty=0,status='CANCELLED'
-     WHERE market_id=$1 AND side='SELL' AND status IN ('OPEN','PARTIAL')`,
+    `UPDATE orders SET remaining_qty=0,reserved_ticks=0,status='CANCELLED'
+     WHERE market_id=$1 AND status IN ('OPEN','PARTIAL')`,
     [marketId],
   );
   await c.query(
@@ -99,7 +137,7 @@ async function releaseOffersAndCloseLocked(
   const left = (
     await c.query(
       `SELECT
-        (SELECT count(*)::int FROM orders WHERE market_id=$1 AND remaining_qty>0) AS open_orders,
+        (SELECT count(*)::int FROM orders WHERE market_id=$1 AND (remaining_qty>0 OR reserved_ticks>0)) AS open_orders,
         (SELECT coalesce(sum(reserved_qty),0)::int FROM positions WHERE market_id=$1) AS reserved`,
       [marketId],
     )

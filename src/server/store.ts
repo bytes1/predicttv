@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import {
   ALLOWED_RESOLVED_DESCRIPTIONS,
   DemoExchange,
+  SENTIMENT_SHIFT_PATTERN,
   marketEvent,
+  sentimentEvent,
   settlementEvent,
 } from "./exchange";
 import { steps, decisionEvent } from "./agents/events";
@@ -62,11 +64,30 @@ export function publicEvent(row: PublicEvent) {
   if (
     row.version === 1 &&
     row.marketRef &&
-    (row.type === "MARKET_OPENED" || row.type === "TRADE_EXECUTED")
+    (row.type === "MARKET_OPENED" ||
+      row.type === "ORDER_PLACED" ||
+      row.type === "ORDER_CANCELLED" ||
+      row.type === "TRADE_EXECUTED")
   )
     return eventSchema.parse({
       ...marketEvent(row.id, row.marketRef, row.type),
       occurredAt: row.occurredAt,
+    });
+  if (
+    row.version === 1 &&
+    row.marketRef &&
+    row.type === "SENTIMENT_SHIFT" &&
+    SENTIMENT_SHIFT_PATTERN.test(row.description)
+  )
+    return eventSchema.parse({
+      version: 1,
+      id: row.id,
+      type: "SENTIMENT_SHIFT",
+      marketRef: row.marketRef,
+      actorPublicName: "Echo",
+      targetBuilding: "studio",
+      occurredAt: row.occurredAt,
+      description: row.description,
     });
   if (
     row.version === 1 &&
@@ -167,21 +188,46 @@ export async function snapshot(store: Store, connectedViewers = 0) {
 export class Fixture implements Store {
   private accounts = new Map<string, Account>();
   launchDemo() {
-    return new DemoExchange(this.accounts, (market, type, detail) => {
-      if (type === "MARKET_OPENED") {
-        for (const role of roles) {
-          this.events.push(decisionEvent(role, String(++this.cursor), market));
+    return new DemoExchange(
+      this.accounts,
+      (market, type, detail, sentiment) => {
+        if (type === "MARKET_OPENED") {
+          for (const role of roles) {
+            this.events.push(decisionEvent(role, String(++this.cursor), market));
+          }
+          this.events.push(marketEvent(String(++this.cursor), market, type));
+        } else if (
+          type === "TRADE_EXECUTED" ||
+          type === "ORDER_PLACED" ||
+          type === "ORDER_CANCELLED"
+        ) {
+          this.events.push(marketEvent(String(++this.cursor), market, type));
+        } else if (type === "SENTIMENT_SHIFT" && sentiment) {
+          this.events.push(
+            sentimentEvent(
+              String(++this.cursor),
+              market,
+              sentiment.outcome,
+              sentiment.prevTick,
+              sentiment.nextTick,
+            ),
+          );
+        } else if (
+          type === "MARKET_CLOSED" ||
+          type === "RESOLUTION_PENDING" ||
+          type === "MARKET_RESOLVED"
+        ) {
+          this.events.push(
+            settlementEvent(String(++this.cursor), market, type, detail),
+          );
         }
-        this.events.push(marketEvent(String(++this.cursor), market, type));
-      } else if (type === "TRADE_EXECUTED") {
-        this.events.push(marketEvent(String(++this.cursor), market, type));
-      } else {
-        this.events.push(
-          settlementEvent(String(++this.cursor), market, type, detail),
-        );
-      }
-      while (this.events.length > 100) this.events.shift();
-    });
+        while (this.events.length > 100) this.events.shift();
+      },
+      undefined,
+      Date.now(),
+      false,
+      { makerBidQty: 25 },
+    );
   }
   readonly mode = "fixture";
   private sessions = new Map<string, { account: Account; expires: number }>();

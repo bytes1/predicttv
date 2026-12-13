@@ -215,9 +215,20 @@ export default function VillageMenu() {
                       <strong className="balance">
                         {(
                           BigInt(account.availableTicks) / BigInt(100)
-                        ).toLocaleString("en-US")}.{account.availableTicks.slice(-2).padStart(2,"0")}{" "}
+                        ).toLocaleString("en-US")}.
+                        {account.availableTicks.slice(-2).padStart(2, "0")}{" "}
                         paper credits
                       </strong>
+                      {BigInt(account.reservedTicks) > BigInt(0) && (
+                        <small className="reserved-credits">
+                          Reserved in open bids:{" "}
+                          {(
+                            BigInt(account.reservedTicks) / BigInt(100)
+                          ).toLocaleString("en-US")}
+                          .{account.reservedTicks.slice(-2).padStart(2, "0")}{" "}
+                          credits
+                        </small>
+                      )}
                       <PaperMarket portfolio ready cursor={world?.cursor} refresh={retry} />
                     </div>
                   ) : failed ? (

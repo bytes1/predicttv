@@ -6,20 +6,31 @@ import { get } from "@/lib/village";
 import { csrfSchema } from "@/shared/contracts";
 import type { Episode } from "@/shared/episode";
 import {
+  cancelReceiptSchema,
   marketSchema,
   positionSchema,
   receiptSchema,
   type EvidenceReason,
   type Market,
+  type OpenOrder,
+  type OutcomeBook,
   type Position,
+  type PublicTrade,
   type Resolution,
 } from "@/shared/market";
 
 function formatCredits(ticksValue: string) {
-  const n = BigInt(ticksValue);
+  const neg = ticksValue.startsWith("-");
+  const n = BigInt(neg ? ticksValue.slice(1) : ticksValue);
   const whole = n / BigInt(100);
   const frac = String(n % BigInt(100)).padStart(2, "0");
-  return whole.toLocaleString("en-US") + "." + frac;
+  return (neg ? "-" : "") + whole.toLocaleString("en-US") + "." + frac;
+}
+
+function formatSignedCredits(ticksValue: string) {
+  const n = BigInt(ticksValue);
+  const prefix = n > BigInt(0) ? "+" : "";
+  return prefix + formatCredits(ticksValue);
 }
 
 function formatCountdown(targetIso: string, nowMs: number) {
@@ -41,7 +52,8 @@ const reasonCopy: Record<EvidenceReason, string> = {
   CONTRADICTORY_EVIDENCE:
     "Official feeds conflicted on satellite, timestamp, or flux value.",
   RULE_MISMATCH: "Immutable rule revalidation failed.",
-  AUTHORIZED_CANCELLATION: "Authorized operator cancellation under published policy.",
+  AUTHORIZED_CANCELLATION:
+    "Authorized operator cancellation under published policy.",
 };
 
 function SettlementSummary({
@@ -102,7 +114,9 @@ function SettlementSummary({
         Observation · {ev.observationTime}
         {ev.satellite ? " · GOES " + ev.satellite : ""}
       </div>
-      <div>Verified · {resolution.verifiedAt} · Rule {resolution.ruleHash.slice(0, 12)}</div>
+      <div>
+        Verified · {resolution.verifiedAt} · Rule {resolution.ruleHash.slice(0, 12)}
+      </div>
       {ev.policyReason && <div>Policy · {ev.policyReason}</div>}
       {ev.sourceUrl ? (
         <a href={ev.sourceUrl} target="_blank" rel="noopener noreferrer">
@@ -184,6 +198,218 @@ function Forecasts({ episode: e, id }: { episode: Episode; id: string }) {
   );
 }
 
+function PriceChart({
+  trades,
+  outcome,
+}: {
+  trades: readonly PublicTrade[];
+  outcome: "YES" | "NO";
+}) {
+  const series = trades
+    .filter((t) => t.outcome === outcome)
+    .slice()
+    .reverse();
+  if (!series.length) {
+    return (
+      <div className="chart-empty">
+        No actual {outcome} trades yet. Price history plots executed fills only.
+      </div>
+    );
+  }
+  const w = 320;
+  const h = 104;
+  const padX = 24;
+  const padY = 12;
+  const plotW = w - padX * 2;
+  const plotH = h - padY * 2;
+  const points = series.map((t, idx) => {
+    const x =
+      series.length === 1
+        ? padX + plotW / 2
+        : padX + (idx / (series.length - 1)) * plotW;
+    const y = padY + ((100 - t.priceTick) / 100) * plotH;
+    return { x, y, price: t.priceTick, qty: t.quantity, time: t.createdAt };
+  });
+  const pathD = points
+    .map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+    .join(" ");
+  return (
+    <div className="price-chart">
+      <div className="chart-head">
+        <span>{outcome} execution history ({series.length})</span>
+        <span>Last · {series.at(-1)!.priceTick}t</span>
+      </div>
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        role="img"
+        aria-label={`${outcome} executed trade price history`}
+      >
+        {[25, 50, 75].map((tick) => {
+          const y = padY + ((100 - tick) / 100) * plotH;
+          return (
+            <g key={tick}>
+              <line
+                x1={padX}
+                x2={w - padX}
+                y1={y}
+                y2={y}
+                stroke="#ffffff1a"
+                strokeDasharray="3 3"
+              />
+              <text x="2" y={y + 3} fill="#9c93b4" fontSize="9">
+                {tick}
+              </text>
+            </g>
+          );
+        })}
+        {points.length > 1 && (
+          <path
+            d={pathD}
+            fill="none"
+            stroke={outcome === "YES" ? "#72e5ad" : "#ff9eaf"}
+            strokeWidth="2"
+          />
+        )}
+        {points.map((p, i) => (
+          <circle
+            key={i}
+            cx={p.x}
+            cy={p.y}
+            r="3.2"
+            fill={outcome === "YES" ? "#85efc3" : "#ff9eaf"}
+          >
+            <title>
+              {p.price}t × {p.qty} ({p.time.slice(11, 19)} UTC)
+            </title>
+          </circle>
+        ))}
+      </svg>
+    </div>
+  );
+}
+
+function DepthBook({
+  book,
+  outcome,
+  onSelectPrice,
+}: {
+  book?: OutcomeBook;
+  outcome: "YES" | "NO";
+  onSelectPrice: (tick: number) => void;
+}) {
+  if (!book || book.stale) {
+    return (
+      <div className="chart-empty">
+        Quotes unavailable or closed for {outcome}.
+      </div>
+    );
+  }
+  const asks = book.asks.slice(0, 5).reverse();
+  const bids = book.bids.slice(0, 5);
+  const maxQty = Math.max(
+    1,
+    ...asks.map((l) => l.quantity),
+    ...bids.map((l) => l.quantity),
+  );
+  return (
+    <div className="book-ladder" aria-label={`${outcome} order book`}>
+      <div className="book-head">
+        <span>{outcome} Price</span>
+        <span>Qty (Orders)</span>
+      </div>
+      {asks.length ? (
+        asks.map((l) => (
+          <button
+            type="button"
+            key={"a-" + l.price}
+            className="book-row ask"
+            onClick={() => onSelectPrice(l.price)}
+          >
+            <span
+              className="depth-bar"
+              style={{ width: `${Math.min(100, (l.quantity / maxQty) * 100)}%` }}
+            />
+            <b>{l.price}t ask</b>
+            <span>
+              {l.quantity} ({l.orders})
+            </span>
+          </button>
+        ))
+      ) : (
+        <small className="book-empty">No resting asks</small>
+      )}
+      <div className="book-spread">
+        Spread ·{" "}
+        {book.spread !== null ? `${book.spread}t` : "Unavailable"} · Last ·{" "}
+        {book.lastPrice !== null ? `${book.lastPrice}t` : "None"}
+      </div>
+      {bids.length ? (
+        bids.map((l) => (
+          <button
+            type="button"
+            key={"b-" + l.price}
+            className="book-row bid"
+            onClick={() => onSelectPrice(l.price)}
+          >
+            <span
+              className="depth-bar"
+              style={{ width: `${Math.min(100, (l.quantity / maxQty) * 100)}%` }}
+            />
+            <b>{l.price}t bid</b>
+            <span>
+              {l.quantity} ({l.orders})
+            </span>
+          </button>
+        ))
+      ) : (
+        <small className="book-empty">No resting bids</small>
+      )}
+    </div>
+  );
+}
+
+function OpenOrdersList({
+  orders,
+  cancellingId,
+  onCancel,
+}: {
+  orders: readonly OpenOrder[];
+  cancellingId: string | null;
+  onCancel: (id: string) => void;
+}) {
+  if (!orders.length) {
+    return <small className="book-empty">No open resting orders.</small>;
+  }
+  return (
+    <ul className="open-orders">
+      {orders.map((o) => (
+        <li key={o.id}>
+          <div>
+            <strong>
+              {o.side} {o.outcome} · {o.remainingQty}/{o.originalQty} @{" "}
+              {o.limitTick}t
+            </strong>
+            <small>
+              {o.tif} ·{" "}
+              {o.side === "BUY"
+                ? `Reserved ${formatCredits(o.reservedTicks)} cr`
+                : `Reserved ${o.remainingQty} shares`}
+            </small>
+          </div>
+          <Button
+            type="button"
+            className="cancel-order-btn"
+            disabled={cancellingId === o.id}
+            onClick={() => onCancel(o.id)}
+          >
+            {cancellingId === o.id ? "Cancelling…" : "Cancel"}
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function PaperMarket({
   cursor,
   ready,
@@ -201,25 +427,32 @@ export function PaperMarket({
 }) {
   const [market, setMarket] = useState<Market>();
   const [position, setPosition] = useState<Position>();
-  const [side, setSide] = useState<"YES" | "NO">("YES");
-  const [qty, setQty] = useState("1"),
-    [cap, setCap] = useState("");
-  const [busy, setBusy] = useState(false),
-    [message, setMessage] = useState("");
+  const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
+  const [tif, setTif] = useState<"IOC" | "GTC">("IOC");
+  const [outcome, setOutcome] = useState<"YES" | "NO">("YES");
+  const [qty, setQty] = useState("1");
+  const [cap, setCap] = useState("");
+  const [tab, setTab] = useState<"book" | "trades" | "chart" | "orders">("book");
+  const [busy, setBusy] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [message, setMessage] = useState("");
   const [shareNote, setShareNote] = useState("");
   const [revision, setRevision] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const attempt = useRef<{ body: string; key: string } | null>(null);
   const liveCountdownActive =
     !!market && (market.open || market.state === "CLOSED");
+
   useEffect(() => {
     if (!liveCountdownActive) return;
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [liveCountdownActive]);
+
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    let retryTimer: ReturnType<typeof setTimeout>;
     async function load() {
       const [m] = await get("markets", marketSchema.array());
       if (!active) return;
@@ -244,22 +477,91 @@ export function PaperMarket({
       }
     }
     void load().catch(() => {
-      if (active) setMarket(null);
+      if (!active) return;
+      retryTimer = setTimeout(() => {
+        if (active) setRevision((n) => n + 1);
+      }, 1500);
     });
     return () => {
       active = false;
       clearTimeout(timer);
+      clearTimeout(retryTimer);
     };
   }, [cursor, ready, revision]);
+
   if (market === undefined) return <p>Loading market…</p>;
   if (!market) return <p>Market unavailable.</p>;
+
+  async function cancelOrder(orderId: string) {
+    if (cancellingId) return;
+    setCancellingId(orderId);
+    try {
+      const { token } = await get("csrf", csrfSchema);
+      const res = await get("orders/" + orderId, cancelReceiptSchema, {
+        method: "DELETE",
+        headers: {
+          "X-CSRF-Token": token,
+          "Idempotency-Key": crypto.randomUUID(),
+        },
+      });
+      setMessage(
+        res.releasedShares > 0
+          ? `Cancelled ${res.cancelledQty} share offer · released ${res.releasedShares} shares.`
+          : `Cancelled ${res.cancelledQty} share bid · refunded ${formatCredits(res.refundedTicks)} credits.`,
+      );
+      refresh();
+    } catch {
+      setMessage("Could not cancel order. Check order status.");
+    } finally {
+      setCancellingId(null);
+      setRevision((n) => n + 1);
+    }
+  }
+
   const redemption = position?.redemption ?? null;
   const executedOrders = position?.orders ?? [];
+  const openOrders = position?.openOrders ?? [];
+  const pnl = position?.pnl;
+
   const holdings = position ? (
     <div className="holdings">
       <div>
         Shares · YES {position.YES} / NO {position.NO}
+        {((position.yesReserved ?? 0) > 0 || (position.noReserved ?? 0) > 0) && (
+          <small className="reserved-inline">
+            {" "}
+            (Reserved in open sells: YES {position.yesReserved ?? 0} / NO{" "}
+            {position.noReserved ?? 0})
+          </small>
+        )}
       </div>
+      {pnl && (
+        <div className="pnl-box" aria-label="Private profit and loss">
+          <span>
+            Realized P&amp;L:{" "}
+            <b>{formatSignedCredits(pnl.realizedTicks)} cr</b>
+          </span>
+          <span>
+            Unrealized P&amp;L:{" "}
+            {pnl.unrealizedTicks !== null ? (
+              <>
+                <b>{formatSignedCredits(pnl.unrealizedTicks)} cr</b>{" "}
+                <small>
+                  (
+                  {pnl.markSource === "BEST_BID"
+                    ? "marked to best bid"
+                    : pnl.markSource === "LAST_TRADE"
+                      ? "marked to last trade"
+                      : "no open shares"}
+                  )
+                </small>
+              </>
+            ) : (
+              <em>Unavailable (no live mark)</em>
+            )}
+          </span>
+        </div>
+      )}
       {redemption && (
         <div className="payout">
           <strong>
@@ -274,30 +576,42 @@ export function PaperMarket({
         </div>
       )}
       {portfolio && (
-        <div className="order-history">
-          <strong>Executed orders ({executedOrders.length})</strong>
-          {executedOrders.length ? (
-            <ul>
-              {executedOrders.map((o) => (
-                <li key={o.id}>
-                  <span>
-                    BUY {o.quantity} {o.outcome} @ {o.priceTick}t
-                  </span>
-                  <span>
-                    {formatCredits(o.costTicks)} cr · {o.createdAt.slice(11, 19)}{" "}
-                    UTC
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <small>No executed paper orders in this market yet.</small>
-          )}
-        </div>
+        <>
+          <div className="order-history">
+            <strong>Open orders ({openOrders.length})</strong>
+            <OpenOrdersList
+              orders={openOrders}
+              cancellingId={cancellingId}
+              onCancel={(id) => void cancelOrder(id)}
+            />
+          </div>
+          <div className="order-history">
+            <strong>Executed orders ({executedOrders.length})</strong>
+            {executedOrders.length ? (
+              <ul>
+                {executedOrders.map((o) => (
+                  <li key={o.id + o.createdAt}>
+                    <span>
+                      {o.quantity} {o.outcome} @ {o.priceTick}t
+                    </span>
+                    <span>
+                      {formatCredits(o.costTicks)} cr ·{" "}
+                      {o.createdAt.slice(11, 19)} UTC
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <small>No executed paper orders in this market yet.</small>
+            )}
+          </div>
+        </>
       )}
     </div>
   ) : null;
+
   if (portfolio) return holdings;
+
   async function shareMarket() {
     if (!market) return;
     const url = new URL(
@@ -315,24 +629,36 @@ export function PaperMarket({
     }
     setShareNote("Share link: " + url);
   }
+
+  const outcomeBook = market.book?.[outcome];
+  const availableSharesForSell =
+    outcome === "YES" ? (position?.YES ?? 0) : (position?.NO ?? 0);
+  const needsLiveCounterparty = tif === "IOC";
+  const hasCounterparty =
+    orderSide === "BUY"
+      ? !!(outcomeBook?.bestAsk ?? market[outcome])
+      : !!outcomeBook?.bestBid;
+
   const valid =
     ready &&
     market.open &&
-    !!market[side] &&
+    (!needsLiveCounterparty || hasCounterparty) &&
+    (orderSide === "BUY" || availableSharesForSell >= +qty) &&
     Number.isInteger(+cap) &&
     +cap > 0 &&
     +cap <= 99 &&
     Number.isInteger(+qty) &&
     +qty > 0 &&
     +qty <= 1000;
+
   async function submit() {
     if (!valid || busy || !market) return;
     setBusy(true);
     const body = JSON.stringify({
       marketId: market.id,
-      outcome: side,
-      side: "BUY",
-      tif: "IOC",
+      outcome,
+      side: orderSide,
+      tif,
       quantity: +qty,
       limitTick: +cap,
     });
@@ -351,30 +677,27 @@ export function PaperMarket({
         },
       });
       attempt.current = null;
+      const verb = (r.side ?? orderSide) === "SELL" ? "Sold" : "Bought";
+      const resting = r.resting ?? 0;
       setMessage(
         r.filled
-          ? "Bought " +
-              r.filled +
-              " " +
-              r.outcome +
-              " at " +
-              r.price +
-              " ticks. Cancelled " +
-              r.cancelled +
-              "."
-          : (
-              {
-                FUNDS: "Insufficient credits.",
-                CAP: "Price exceeds cap.",
-                EMPTY: "Inventory exhausted.",
-              } as Record<string, string>
-            )[r.reason],
+          ? `${verb} ${r.filled} ${r.outcome} at ${r.price} ticks.${resting ? ` Resting ${resting}.` : ` Cancelled ${r.cancelled}.`}`
+          : resting
+            ? `Placed resting ${r.side ?? orderSide} limit: ${resting} ${r.outcome} at ${cap} ticks.`
+            : (
+                {
+                  FUNDS: "Insufficient credits.",
+                  INVENTORY: "Insufficient shares to sell.",
+                  CAP: "Price does not cross book.",
+                  EMPTY: "No resting liquidity on opposite side.",
+                } as Record<string, string>
+              )[r.reason] ?? "Order not filled.",
       );
       refresh();
     } catch (error) {
       setMessage(
         error instanceof Error && error.message === "409"
-          ? "Order rejected. Check market status."
+          ? "Order rejected (self-trade or market closed)."
           : "Order unconfirmed. Retry with the same values.",
       );
     } finally {
@@ -382,6 +705,13 @@ export function PaperMarket({
       setRevision((n) => n + 1);
     }
   }
+
+  const recentTrades = market.recentTrades ?? [];
+  const yesBid = market.book?.YES.bestBid;
+  const noBid = market.book?.NO.bestBid;
+  const yesAsk = market.book?.YES.bestAsk ?? market.YES;
+  const noAsk = market.book?.NO.bestAsk ?? market.NO;
+
   return (
     <form
       className="ticket"
@@ -439,7 +769,9 @@ export function PaperMarket({
           : market.state === "CLOSED" && market.observationAt
             ? "Awaiting observation · " +
               formatCountdown(
-                new Date(Date.parse(market.observationAt) + 60000).toISOString(),
+                new Date(
+                  Date.parse(market.observationAt) + 60000,
+                ).toISOString(),
                 nowMs,
               )
             : market.state}{" "}
@@ -447,63 +779,199 @@ export function PaperMarket({
       </small>
       {market.open && (
         <div className="liquidity">
-          Liquidity · YES {market.YES ? `${market.YES.quantity} @ ${market.YES.price}t` : "0"} ·
-          NO {market.NO ? `${market.NO.quantity} @ ${market.NO.price}t` : "0"}
+          Liquidity · YES{" "}
+          {yesAsk ? `${yesAsk.quantity} @ ${yesAsk.price}t` : "0"} (bid{" "}
+          {yesBid ? `${yesBid.price}t` : "—"}) · NO{" "}
+          {noAsk ? `${noAsk.quantity} @ ${noAsk.price}t` : "0"} (bid{" "}
+          {noBid ? `${noBid.price}t` : "—"})
         </div>
       )}
-      {(["YES", "NO"] as const).map((s) => (
-        <Button
-          key={s}
-          type="button"
-          disabled={busy || !market[s]}
-          aria-pressed={s === side}
-          onClick={() => {
-            setSide(s);
-            setCap(String(market[s]?.price));
-          }}
-        >
-          {s} ·{" "}
-          {market[s]
-            ? market[s].price + " ticks × " + market[s].quantity
-            : "Unavailable"}
-        </Button>
-      ))}
-      <label>
-        Shares
-        <input
-          disabled={busy || !market.open}
-          type="number"
-          min="1"
-          max="1000"
-          value={qty}
-          onChange={(e) => setQty(e.target.value)}
-        />
-      </label>
-      <label>
-        Cap in ticks
-        <input
-          disabled={busy || !market.open}
-          type="number"
-          min="1"
-          max="99"
-          value={cap}
-          placeholder="1–99"
-          onChange={(e) => setCap(e.target.value)}
-        />
-      </label>
+
+      <div className="toggle-row" role="group" aria-label="Order side and type">
+        {(["BUY", "SELL"] as const).map((s) => (
+          <Button
+            key={s}
+            type="button"
+            className="seg-btn"
+            aria-pressed={orderSide === s}
+            disabled={busy || !market.open}
+            onClick={() => {
+              setOrderSide(s);
+              const suggested =
+                s === "BUY"
+                  ? (outcome === "YES" ? yesAsk?.price : noAsk?.price)
+                  : (outcome === "YES" ? yesBid?.price : noBid?.price);
+              if (suggested) setCap(String(suggested));
+            }}
+          >
+            {s === "BUY" ? "Buy" : "Sell"}
+          </Button>
+        ))}
+        {(
+          [
+            ["IOC", "Marketable (IOC)"],
+            ["GTC", "Limit (GTC)"],
+          ] as const
+        ).map(([mode, label]) => (
+          <Button
+            key={mode}
+            type="button"
+            className="seg-btn"
+            aria-pressed={tif === mode}
+            disabled={busy || !market.open}
+            onClick={() => setTif(mode)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+
+      {(["YES", "NO"] as const).map((s) => {
+        const quoteSide =
+          orderSide === "BUY"
+            ? s === "YES"
+              ? yesAsk
+              : noAsk
+            : s === "YES"
+              ? yesBid
+              : noBid;
+        const disabled =
+          busy || !market.open || (tif === "IOC" && !quoteSide);
+        return (
+          <Button
+            key={s}
+            type="button"
+            disabled={disabled}
+            aria-pressed={s === outcome}
+            onClick={() => {
+              setOutcome(s);
+              if (quoteSide) setCap(String(quoteSide.price));
+            }}
+          >
+            {s} ·{" "}
+            {orderSide === "BUY"
+              ? quoteSide
+                ? `${quoteSide.price} ticks × ${quoteSide.quantity}`
+                : tif === "GTC"
+                  ? "No ask · Place bid"
+                  : "Unavailable"
+              : quoteSide
+                ? `Bid ${quoteSide.price} ticks × ${quoteSide.quantity}`
+                : tif === "GTC"
+                  ? "No bid · Place ask"
+                  : "No bid"}
+          </Button>
+        );
+      })}
+
+      <div className="ticket-inputs">
+        <label>
+          Shares
+          <input
+            disabled={busy || !market.open}
+            type="number"
+            min="1"
+            max="1000"
+            value={qty}
+            onChange={(e) => setQty(e.target.value)}
+          />
+        </label>
+        <label>
+          {orderSide === "BUY" ? "Cap in ticks" : "Min price (ticks)"}
+          <input
+            disabled={busy || !market.open}
+            type="number"
+            min="1"
+            max="99"
+            value={cap}
+            placeholder="1–99"
+            onChange={(e) => setCap(e.target.value)}
+          />
+        </label>
+      </div>
+
       <span>
         {valid
-          ? "Maximum cost: " + +qty * +cap + " ticks"
+          ? orderSide === "BUY"
+            ? "Maximum cost: " + +qty * +cap + " ticks"
+            : "Minimum proceeds: " +
+              +qty * +cap +
+              " ticks · Held: " +
+              availableSharesForSell
           : !market.open
             ? "Trading is closed for this market."
             : !ready
               ? "Waiting for account and connection."
-              : "Choose an available ask and enter a cap."}
+              : orderSide === "SELL" && availableSharesForSell < (+qty || 1)
+                ? `Need at least ${+qty || 1} available ${outcome} share(s) to sell.`
+                : "Choose an outcome and enter a valid limit price (1–99)."}
       </span>
       <Button disabled={!valid || busy} type="submit">
         Place paper order
       </Button>
       <output>{message}</output>
+
+      <div className="exchange-tabs" role="tablist" aria-label="Market details">
+        {(
+          [
+            ["book", "Book"],
+            ["trades", `Trades (${recentTrades.length})`],
+            ["chart", "Chart"],
+            ["orders", `Open (${openOrders.length})`],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="exchange-pane">
+        {tab === "book" && (
+          <DepthBook
+            book={outcomeBook}
+            outcome={outcome}
+            onSelectPrice={(tick) => setCap(String(tick))}
+          />
+        )}
+        {tab === "trades" && (
+          <div className="recent-trades">
+            {recentTrades.length ? (
+              <ul>
+                {recentTrades.slice(0, 10).map((t) => (
+                  <li key={t.id}>
+                    <b>
+                      {t.outcome} · {t.priceTick}t × {t.quantity}
+                    </b>
+                    <time dateTime={t.createdAt}>
+                      {t.createdAt.slice(11, 19)} UTC
+                    </time>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <small className="book-empty">No executed trades yet.</small>
+            )}
+          </div>
+        )}
+        {tab === "chart" && (
+          <PriceChart trades={recentTrades} outcome={outcome} />
+        )}
+        {tab === "orders" && (
+          <OpenOrdersList
+            orders={openOrders}
+            cancellingId={cancellingId}
+            onCancel={(id) => void cancelOrder(id)}
+          />
+        )}
+      </div>
+
       {holdings}
     </form>
   );

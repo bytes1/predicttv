@@ -39,6 +39,7 @@ export const forecastSchema = z
         outcome: z.enum(["YES", "NO"]),
         quantity: z.int().min(1).max(2),
         limitTick: z.int().min(1).max(65),
+        tif: z.enum(["IOC", "GTC"]).optional(),
       })
       .nullable(),
   })
@@ -49,6 +50,25 @@ export const forecastSchema = z
         (f.buy.outcome === "YES" ? f.probability : 100 - f.probability) >=
           f.buy.limitTick),
   );
+export const agentTradeActionSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("ABSTAIN"),
+    reason: z.enum(["momentum", "reversion", "uncertain"]).optional(),
+  }),
+  z.strictObject({
+    action: z.literal("PLACE"),
+    side: z.enum(["BUY", "SELL"]),
+    outcome: z.enum(["YES", "NO"]),
+    tif: z.enum(["IOC", "GTC"]),
+    quantity: z.int().min(1).max(5),
+    limitTick: z.int().min(1).max(99),
+  }),
+  z.strictObject({
+    action: z.literal("CANCEL"),
+    orderId: z.uuid(),
+  }),
+]);
+export type AgentTradeAction = z.infer<typeof agentTradeActionSchema>;
 export const episodeSchema = z.strictObject({
   source: sourceSchema,
   rule: ruleSchema,

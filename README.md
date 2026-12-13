@@ -97,9 +97,10 @@ Open **`http://localhost:3000`** in your browser.
 - **Interactive 3D Isometric Village + Accessible Text Mode** — Procedural Three.js / React Three Fiber town with 5 labeled buildings, sidewalk-walking citizens, event-driven speech bubbles, keyboard camera controls, `prefers-reduced-motion` support, mobile `390px` layout, and a one-click non-WebGL **Text view**.
 - **Frictionless Viewer Onboarding** — Prominent **Join the Market** CTA issues a persistent 1,000-credit browser session via HttpOnly cookies (CSRF + Origin + UUID `Idempotency-Key` protected). Share any active market directly using **Share Market** (`/?market=<id>`).
 - **Live Audience & Market Telemetry** — Shows real connected SSE viewer counts (`watching`), real trader counts, trade counts, credit volume, live 1-second market & observation countdowns, real available YES/NO liquidity, and an active **NewTv.Dev Live** watch link whenever a broadcast is live.
-- **Strictly Private Portfolio** — Viewers see their own paper credit balance, YES/NO shares, **Executed orders** history, and private settlement payouts exclusively in `Portfolio`. Public APIs and SSE broadcasts never leak balances, payouts, or private AI reasoning.
-- **Exact `BigInt` Collateralized Ledger** — Complete-set vault accounting (`yes_supply === no_supply`, `collateral_ticks === yes_supply * 100`), buy-only IOC orders (`1–99` ticks, `1–1,000` shares), atomic share burns, and zero-residual settlement.
-- **Fault-Tolerant Autonomous Runtime** — Background worker (`AGENT_TICK_SECONDS`) recovers interrupted episode and settlement leases on restart, enforces hourly/daily MiniMax call limits, and classifies ambiguous external NewTv.Dev MCP failures as `uncertain` instead of blindly resending.
+- **Two-Sided Paper Exchange & Order Book** — Buy and sell YES/NO shares using **Marketable (IOC)** or **Resting Limit (GTC)** orders with strict price-time priority, multi-level partial fills, one-click order cancellation, bounded inventory-backed Maker two-sided quotes, clickable depth ladder, recent trades, and an actual-execution SVG price chart.
+- **Strictly Private Portfolio & Live P&L** — Viewers see their available and reserved paper credits, available and reserved shares, open orders with cancel buttons, executed order history, settlement payouts, **Realized P&L**, and **Unrealized P&L** (explicitly identifying unavailable marks when no bid/trade exists). Public APIs and SSE broadcasts never leak balances, payouts, or private AI reasoning.
+- **Exact `BigInt` Collateralized Ledger** — Complete-set vault accounting (`yes_supply === no_supply`, `collateral_ticks === yes_supply * 100`), credit reserves for buy bids and share reserves for sell asks, strict self-trade prevention (`SELF_TRADE`), zero naked short selling (`INVENTORY`), zero leverage, atomic cancellation of all outstanding orders before settlement, and zero-residual payouts.
+- **Autonomous AI Trading & Signal-Filtered Broadcasting** — Bull and Bear use the exact same exchange rules as humans to buy, sell, place limit orders, cancel orders, or abstain within exposure and MiniMax call budgets. The NewTv.Dev outbox publishes meaningful trades, real price-derived `SENTIMENT_SHIFT` milestones, AI decisions, and verified outcomes while filtering out minor resting order-book churn and marking ambiguous remote failures `uncertain`.
 
 ---
 
@@ -110,7 +111,7 @@ PredictTV runs as a **single long-lived Node.js service** (`numInstances: 1`) co
 ```mermaid
 flowchart LR
   UI["Browser Clients (3D Village · Markets · Portfolio)"] -->|"HTTP + Cookies + SSE"| APP["Next.js 16.5.1 Node Service (App Router · Hub · Worker)"]
-  APP -->|"Pooled SQL + Leases"| DB["Neon PostgreSQL (Migrations 001-006)"]
+  APP -->|"Pooled SQL + Leases"| DB["Neon PostgreSQL (Migrations 001-007)"]
   APP -->|"Public HTTPS"| NOAA["NOAA SWPC GOES (6-Hour & 1-Day Feeds)"]
   APP -->|"Bounded JSON Decisions"| MM["MiniMax Chat API (Optional Live Mode)"]
   APP -->|"Transactional Outbox"| NTV["NewTv.Dev MCP (Optional Live Broadcast)"]
@@ -134,11 +135,11 @@ flowchart LR
 | :--- | :--- | :--- |
 | `GET /healthz`, `GET /api/health` | Public (`no-store`) | Process liveness probe (always `200`) |
 | `GET /api/readiness` | Public (`no-store`) | Shell readiness (`200` fixture / ready live; `503` unconfigured live) |
-| `GET /readyz` | Public (`no-store`) | Strict live Neon schema (`001`–`006`) + seed verification (`200` only when live DB is ready) |
+| `GET /readyz` | Public (`no-store`) | Strict live Neon schema (`001`–`007`) + seed verification (`200` only when live DB is ready) |
 | `GET /api/world`, `GET /api/events?after=0` | Public (`no-store`) | World snapshot (runtime state, agent statuses, live viewer count, watch link) & unbuffered SSE stream |
-| `GET /api/markets`, `/api/markets/{id}`, `/book` | Public (`no-store`) | Active/latest market, quotes, live stats, independent forecasts, and public resolution evidence |
-| `GET /api/csrf`, `POST /api/session`, `GET /api/me` | Session-bound | Instant 1,000-credit paper account onboarding & private balance |
-| `POST /api/orders`, `GET /api/me/positions` | Session-bound | Capped buy-only IOC paper orders, private shares, executed orders, and settlement redemptions |
+| `GET /api/markets`, `/api/markets/{id}`, `/book` | Public (`no-store`) | Active/latest market, order-book depth, spread, recent trades, live stats, forecasts, and resolution evidence |
+| `GET /api/csrf`, `POST /api/session`, `GET /api/me` | Session-bound | Instant 1,000-credit paper account onboarding & private available/reserved balance |
+| `POST /api/orders`, `DELETE /api/orders/{id}`, `GET /api/me/positions` | Session-bound | Two-sided BUY/SELL IOC/GTC paper orders, order cancellation & reserve refunds, private positions, open/executed orders, P&L, and settlement redemptions |
 | `GET` / `POST /api/admin/runtime` | `Bearer <ADMIN_SECRET>` | Redacted worker/broadcast telemetry, `pause` / `resume`, and authorized policy `cancel` |
 
 ---
@@ -152,7 +153,7 @@ Fixture mode needs no configuration. To run PredictTV continuously online with p
 Use an ignored `.env.local` for local live testing (never commit secrets or point development tools at a production database):
 
 ```bash
-pnpm db:migrate   # Repeatable across 001_foundation through 006_autonomous
+pnpm db:migrate   # Repeatable across 001_foundation through 007_orderbook
 pnpm db:seed      # Repeatable seeding of Treasury + 9 village citizens
 ```
 
@@ -233,17 +234,17 @@ pnpm test:e2e
 | Check Suite | Status | Coverage Summary |
 | :--- | :--- | :--- |
 | **Lint & Typecheck** | Passing | `pnpm lint` (0 errors, 0 warnings) · `pnpm typecheck` (0 errors) |
-| **Unit Tests (`pnpm test`)** | Passing (**36 / 36**) | 7 files covering contracts, ledger invariants, exact decimal settlement, village director, and NewTv MCP schemas / ambiguous `uncertain` safety |
-| **Production Build (`pnpm build`)** | Passing | Next.js 16.5.1 Turbopack build (17 routes) |
+| **Unit Tests (`pnpm test`)** | Passing (**40 / 40**) | 8 files covering contracts, two-sided CLOB price-time priority, partial fills, cancel refunds, STP, naked-short rejection, exact decimal settlement, village director, and NewTv MCP schemas / signal filtering |
+| **Production Build (`pnpm build`)** | Passing | Next.js 16.5.1 Turbopack build (18 routes including `DELETE /api/orders/[id]`) |
 | **Playwright E2E (`pnpm test:e2e`)** | Passing (**9 / 9**) | 390px & 1440px responsive layout (zero overflow), keyboard/text-view accessibility, independent forecasts, two-client SSE sync & settlement, dispute → policy cancel, and `.next/static` secret scan |
-| **Live NeonDB + NOAA + 2-Browser Check** | Passing (**5 / 5**) | Zero-viewer market launch on real NOAA GOES-18 data (local mock MiniMax harness), `PORT=4331` launcher + `/healthz` `/readyz` `200`, two independent browsers joining via CTA & `/?market=`, live `2 watching` + active NewTv watch link, private executed orders, full restart deduplication, and atomic settlement with zero residuals |
+| **Live NeonDB + NOAA + Order-Book Check** | Passing (**5 / 5**) | Repeatable `007_orderbook`, Maker two-sided quotes (`52t` bid / `56t` ask), two-browser + Bull/Bear AI order-book matching & partial fills (local mock MiniMax harness), realized P&L, UI cancel refund, naked-short/STP/idempotency checks, restart persistence with resting reserves, settlement cancelling all outstanding orders with 100% conservation, and NewTv filtering of minor book churn |
 | **Live MiniMax API & Public Deploy** | Pending config / auth | Blocked only on operator-supplied `MINIMAX_API_KEY` / `MINIMAX_MODEL`, approved public always-on host, and authorized live NewTv.Dev registration / `go_live` |
 
 ---
 
 ## Project Documentation
 
-- [predicttv/PROGRESS.md](predicttv/PROGRESS.md) — Complete stage-by-stage verification log (Parts 01–10), blockers, and Part 11 handoff.
+- [predicttv/PROGRESS.md](predicttv/PROGRESS.md) — Complete stage-by-stage verification log (Parts 01–11), blockers, and Part 12 handoff.
 - [predicttv/IMPLEMENTATION.md](predicttv/IMPLEMENTATION.md) — Detailed architectural specification and stage design.
 - [predicttv/DEMO-CHECKLIST.md](predicttv/DEMO-CHECKLIST.md) — Step-by-step live demo rehearsal script.
 - [predicttv/ENV.example](predicttv/ENV.example) — Complete private environment variable reference.
